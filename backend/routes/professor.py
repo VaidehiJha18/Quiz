@@ -5,11 +5,13 @@ import csv
 import io
 from datetime import datetime, date
 from functools import wraps
-from flask import Blueprint, session, request, jsonify, current_app, Response
+from flask import Blueprint, session, request, jsonify, current_app, Response, send_file
 from werkzeug.utils import secure_filename
 from ..extensions import get_db_connection
 from ..services import quiz_service
 from ..services.paper_generator_service import generate_exam_paper, get_paper_full_details
+from ..services.paper_parser_service import parse_and_save_csv, parse_and_save_docx, parse_and_save_pdf
+from ..services.paper_export_service import export_paper_to_docx
 from ..services.ai_generator_service import generate_paper_questions_from_docs
 from ..services.syllabus_service import parse_and_save_syllabus_doc
 
@@ -651,6 +653,119 @@ def override_student_grade():
         return jsonify({"message": "Failed to update grade"}), 400
     except Exception as e:
         return jsonify({"message": f"Error updating grade: {str(e)}"}), 500
+
+
+# -------------------------------------------------------------------------
+# 6. EXAM PAPER GENERATION (PHASE 2)
+# -------------------------------------------------------------------------
+@professor_bp.route('/upload-paper-file', methods=['POST'])
+@professor_required
+def upload_paper_file():
+    if 'file' not in request.files:
+        return jsonify({"error": "No file uploaded"}), 400
+
+    file = request.files['file']
+    course_id = request.form.get('course_id')
+    teacher_id = session.get('user_id') or session.get('id')
+
+    if not course_id:
+        return jsonify({"error": "Course ID is required"}), 400
+
+    filename = secure_filename(file.filename)
+    ext = filename.rsplit('.', 1)[-1].lower()
+
+    upload_folder = os.path.join(os.getcwd(), 'uploads')
+    os.makedirs(upload_folder, exist_ok=True)
+    temp_path = os.path.join(upload_folder, filename)
+    file.save(temp_path)
+
+    try:
+        if ext == 'csv':
+            res = parse_and_save_csv(temp_path, teacher_id, course_id)
+        elif ext == 'docx':
+            res = parse_and_save_docx(temp_path, teacher_id, course_id)
+        elif ext == 'pdf':
+            res = parse_and_save_pdf(temp_path, teacher_id, course_id)
+        else:
+            return jsonify({"error": "Unsupported file format. Use PDF, DOCX, or CSV."}), 400
+
+        return jsonify(res), 200
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+
+
+@professor_bp.route('/generate-custom-paper', methods=['POST'])
+@professor_required
+def generate_custom_paper_endpoint():
+    data = request.get_json()
+    teacher_id = session.get('user_id') or session.get('id')
+
+    if not data or not data.get('questions'):
+        return jsonify({"error": "Invalid paper blueprint submitted"}), 400
+
+    try:
+        result = generate_exam_paper(teacher_id, data)
+        return jsonify(result), 200
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": str(e)}), 400
+
+
+@professor_bp.route('/past-papers', methods=['GET'])
+@professor_required
+def get_past_papers():
+    course_id = request.args.get('course_id')
+    teacher_id = session.get('user_id') or session.get('id')
+
+    conn = get_db_connection()
+    cursor = conn.cursor(pymysql.cursors.DictCursor)
+    try:
+        query = """
+            SELECT p.id, p.paper_title, p.exam_type, p.total_marks, p.academic_year, p.created_at, c.course_name
+            FROM generated_question_papers p
+            JOIN course c ON p.course_id = c.id
+            WHERE p.teacher_id = %s
+        """
+        params = [teacher_id]
+        if course_id:
+            query += " AND p.course_id = %s"
+            params.append(course_id)
+
+        query += " ORDER BY p.created_at DESC"
+        cursor.execute(query, tuple(params))
+        papers = cursor.fetchall()
+        return jsonify(papers or []), 200
+    finally:
+        cursor.close()
+        conn.close()
+
+
+@professor_bp.route('/paper-details/<int:paper_id>', methods=['GET'])
+@professor_required
+def get_paper_details_endpoint(paper_id):
+    paper = get_paper_full_details(paper_id)
+    if not paper:
+        return jsonify({"error": "Paper not found"}), 404
+    return jsonify(paper), 200
+
+
+@professor_bp.route('/export-paper-docx/<int:paper_id>', methods=['GET'])
+@professor_required
+def export_paper_docx_endpoint(paper_id):
+    try:
+        file_stream = export_paper_to_docx(paper_id)
+        return send_file(
+            file_stream,
+            as_attachment=True,
+            download_name=f"GSFC_Exam_Paper_{paper_id}.docx",
+            mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        )
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 # -------------------------------------------------------------------------

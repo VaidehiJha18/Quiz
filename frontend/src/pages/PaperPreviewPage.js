@@ -32,6 +32,17 @@ export default function PaperPreviewPage() {
     }
   };
 
+  const handlePrintPdf = () => {
+    const originalTitle = document.title;
+    const courseSlug = (paper?.course_name || 'Exam_Paper').replace(/\s+/g, '_');
+    document.title = `GSFC_${courseSlug}_${paperId}`;
+
+    requestAnimationFrame(() => {
+      window.print();
+      document.title = originalTitle;
+    });
+  };
+
   const renderMathText = (txt) => {
     if (!txt) return '';
     return txt.split(/(\$.*?\$)/).map((segment, idx) => {
@@ -48,10 +59,11 @@ export default function PaperPreviewPage() {
     });
   };
 
-  // Cleans redundant leading digits from parsed question text (e.g., "3. In the relational..." -> "In the relational...")
   const cleanQuestionText = (text) => {
     if (!text) return '';
-    return text.replace(/^\s*\d+[\.\)]\s*/, '');
+    let cleaned = text.replace(/^\s*(?:Q\.?\s*\d+[\.\)]?|\d+[\.\)])\s*/i, '');
+    cleaned = cleaned.replace(/of\s+Q\.?\d+\s*\([a-z]\.\)\s*/gi, 'of the topic ');
+    return cleaned.trim();
   };
 
   if (loading) return <div className="preview-loading">Loading paper preview...</div>;
@@ -61,10 +73,10 @@ export default function PaperPreviewPage() {
     <div className="preview-wrapper">
       <div className="export-bar">
         <button onClick={handleDownloadDocx} className="docx-export-btn">
-          📄 Download Word Document (.docx)
+          Download Word Document (.docx)
         </button>
-        <button onClick={() => window.print()} className="print-export-btn">
-          🖨️ Print / Save as PDF
+        <button onClick={handlePrintPdf} className="print-export-btn">
+          Print / Save as PDF
         </button>
       </div>
 
