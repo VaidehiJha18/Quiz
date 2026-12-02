@@ -142,7 +142,6 @@
 
 .section-block {
   margin-bottom: 16px;
-  page-break-inside: avoid;
 }
 
 .question-table {
@@ -179,7 +178,7 @@
   vertical-align: top;
 }
 
-/* Question Item Rows: Stacks sub-parts cleanly one after another */
+/* Question Item Rows */
 .q-row {
   display: table-row;
 }
@@ -238,22 +237,87 @@
   letter-spacing: 2px;
 }
 
-/* Print Setup */
+/* ==========================================================================
+   OFFICIAL A4 PRINT / SAVE AS PDF ISOLATION
+   ========================================================================== */
+@page {
+  size: A4 portrait;
+  margin: 14mm 15mm;
+}
+
 @media print {
-  body {
-    background: white;
+  html,
+  body,
+  #root {
+    background: #ffffff !important;
+    height: auto !important;
+    min-height: auto !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
   }
-  .preview-wrapper {
-    padding: 0;
-    background: transparent;
-  }
+
+  /* Hide sidebar, top navbar, footer, and action toolbar */
+  aside,
+  nav,
+  header,
+  footer,
+  .sidebar,
+  .navbar,
+  .topbar,
+  .header,
+  .footer,
   .export-bar {
-    display: none;
+    display: none !important;
   }
+
+  /* Unlock outer dashboard flex/scroll containers so multi-page papers flow cleanly */
+  div:has(.exam-sheet) {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    box-shadow: none !important;
+  }
+
+  .preview-wrapper {
+    display: block !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    min-height: auto !important;
+    width: 100% !important;
+  }
+
   .exam-sheet {
-    box-shadow: none;
-    padding: 0;
-    width: 100%;
-    max-width: 100%;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-height: auto !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  /* Prevent awkward page breaks inside individual question rows or after headers */
+  .q-header-row {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .q-row,
+  .or-divider-row,
+  .metadata-table,
+  .instructions-section {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

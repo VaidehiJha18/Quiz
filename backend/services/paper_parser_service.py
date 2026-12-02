@@ -53,7 +53,7 @@ def parse_and_save_csv(file_path, teacher_id, course_id):
                     if pd.notna(opt_val) and str(opt_val).strip() != '':
                         is_corr = 1 if opt_key == correct_opt else 0
                         cursor.execute("""
-                            INSERT INTO answer_map (question_id, option_txt, is_correct)
+                            INSERT INTO answer_map (question_id, option_text, is_correct)
                             VALUES (%s, %s, %s)
                         """, (q_id, str(opt_val).strip(), is_corr))
 

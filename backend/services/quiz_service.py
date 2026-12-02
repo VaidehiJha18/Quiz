@@ -9,6 +9,7 @@ import random
 from wtforms import StringField, SelectField, SubmitField
 from wtforms.validators import DataRequired 
 import os
+from . import semantic_service
 
 # 1. Fetch Teacher's Courses
 def get_courses_for_teacher(teacher_id):
@@ -342,7 +343,7 @@ def delete_question(question_id):
         conn.close()
 
 # 8. Generate and Save Quiz ❤️❤️❤️❤️❤️
-def generate_and_save_quiz(teacher_id, course_id, teacher_name, selected_units=None, num_questions=10): # ✅ Added parameter
+def generate_and_save_quiz(teacher_id, course_id, teacher_name, selected_units=None, num_questions=10, similarity_threshold=0.80):
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
     try:
@@ -363,13 +364,14 @@ def generate_and_save_quiz(teacher_id, course_id, teacher_name, selected_units=N
             WHERE c.id = %s 
             LIMIT 1
         """
-        
         cursor.execute(sql_context, (course_id,))
         meta = cursor.fetchone()
 
-        # 2. Build Base Query enforcing MCQ question type and answer_map options existence
+        target_count = int(num_questions)
+
+        # 2. Fetch randomized candidate pool (Teacher-specific first)
         base_query = """
-            SELECT DISTINCT qb.id 
+            SELECT DISTINCT qb.id, qb.question_txt, qb.semantic_vector
             FROM question_bank qb
             JOIN question_employee qe ON qb.id = qe.question_id
             JOIN question_course qc ON qb.id = qc.question_id
@@ -380,24 +382,19 @@ def generate_and_save_quiz(teacher_id, course_id, teacher_name, selected_units=N
         """
         params = [teacher_id, course_id]
 
-        # Filter by units if the professor selected them ❤️❤️❤️❤️❤️
         if selected_units and len(selected_units) > 0:
             placeholders = ', '.join(['%s'] * len(selected_units))
             base_query += f" AND qb.unit IN ({placeholders})"
             params.extend(selected_units)
 
-        # Apply Randomization and Dynamic Question Count Limit
-        base_query += " ORDER BY RAND() LIMIT %s"
-        params.append(int(num_questions))
-
-        # Execute Teacher-Specific Query
+        base_query += " ORDER BY RAND()"
         cursor.execute(base_query, tuple(params))
-        selected_questions = cursor.fetchall()
+        candidate_pool = cursor.fetchall()
 
-        # Fallback: If no teacher-specific questions, query the course-wide pool
-        if not selected_questions:
+        # Fallback: Course-wide pool if no teacher-specific questions exist
+        if not candidate_pool:
             fallback_query = """
-                SELECT DISTINCT qb.id 
+                SELECT DISTINCT qb.id, qb.question_txt, qb.semantic_vector
                 FROM question_bank qb
                 JOIN question_course qc ON qb.id = qc.question_id
                 JOIN answer_map am ON qb.id = am.question_id
@@ -411,23 +408,53 @@ def generate_and_save_quiz(teacher_id, course_id, teacher_name, selected_units=N
                 fallback_query += f" AND qb.unit IN ({placeholders})"
                 fallback_params.extend(selected_units)
 
-            fallback_query += " ORDER BY RAND() LIMIT %s"
-            fallback_params.append(int(num_questions))
-
+            fallback_query += " ORDER BY RAND()"
             cursor.execute(fallback_query, tuple(fallback_params))
-            selected_questions = cursor.fetchall()
+            candidate_pool = cursor.fetchall()
 
-        # If no questions exist at all for this course/units, abort quiz generation
-        if not selected_questions: 
+        if not candidate_pool:
             return None
-        
+
+        # 3. Semantic Question Deduplication (Transformer Pipeline)
+        selected_questions = []
+        selected_vectors = []
+        skipped_count = 0
+
+        for cand in candidate_pool:
+            if len(selected_questions) >= target_count:
+                break
+
+            vec = semantic_service.get_or_compute_embedding(
+                cursor,
+                cand['id'],
+                cand['question_txt'],
+                cand.get('semantic_vector')
+            )
+
+            is_dup, matched_id, score = semantic_service.is_semantic_duplicate(
+                vec,
+                selected_vectors,
+                threshold=similarity_threshold
+            )
+
+            if is_dup:
+                skipped_count += 1
+                print(f"[SemanticDedup] Skipped Q#{cand['id']} (similarity {score:.2f} with Q#{matched_id})")
+                continue
+
+            selected_questions.append(cand)
+            selected_vectors.append({"id": cand['id'], "vector": vec})
+
+        if not selected_questions:
+            return None
+
         # Assign Metadata Variables
         school_name = meta['school_name'] if meta else "N/A"
         dept_name = meta['dept_name'] if meta else "N/A"
         prog_name = meta['program_name'] if meta else "N/A"
         sem_name = f"Semester {meta['semester_id']}" if meta else "N/A"
         course_name = meta['course_name'] if meta else "N/A"
-        print(f"DEBUG: Generating quiz for Course: {course_name}")
+        print(f"DEBUG: Generating quiz for Course: {course_name} | Selected: {len(selected_questions)} | Semantic Duplicates Skipped: {skipped_count}")
 
         count = len(selected_questions)
 
@@ -435,7 +462,7 @@ def generate_and_save_quiz(teacher_id, course_id, teacher_name, selected_units=N
         quiz_token = str(uuid.uuid4())[:12]
         frontend_url = os.environ.get('FRONTEND_URL', 'http://localhost:3000')
         quiz_link = f"{frontend_url}/take-quiz/{quiz_token}"
-        
+
         insert_quiz = """
             INSERT INTO quizzes (
                 teacher_id, course_id, quiz_title, quiz_link, quiz_token, quiz_status, total_questions,
@@ -444,35 +471,38 @@ def generate_and_save_quiz(teacher_id, course_id, teacher_name, selected_units=N
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """
         cursor.execute(insert_quiz, (
-            teacher_id, 
-            course_id, 
-            f"Quiz: {course_name}", 
-            quiz_link, 
-            quiz_token, 
+            teacher_id,
+            course_id,
+            f"Quiz: {course_name}",
+            quiz_link,
+            quiz_token,
             "Active",
             count,
-            teacher_name, 
-            school_name,  
-            dept_name,    
-            prog_name,    
-            sem_name,     
-            course_name   
+            teacher_name,
+            school_name,
+            dept_name,
+            prog_name,
+            sem_name,
+            course_name
         ))
         quiz_id = cursor.lastrowid
 
         for q in selected_questions:
             cursor.execute(
-                "INSERT INTO quiz_questions_generated (quiz_id, question_id) VALUES (%s, %s)", 
-                 (quiz_id, q['id'])
+                "INSERT INTO quiz_questions_generated (quiz_id, question_id) VALUES (%s, %s)",
+                (quiz_id, q['id'])
             )
 
         conn.commit()
         return {
-            "id": quiz_id, 
-            "quiz_link": quiz_link, 
-            "token": quiz_token, 
-            "question_count": count}
+            "id": quiz_id,
+            "quiz_link": quiz_link,
+            "token": quiz_token,
+            "question_count": count,
+            "duplicates_skipped": skipped_count
+        }
     finally:
+        cursor.close()
         conn.close()
 
 # 9. Generate Quiz  ❤️❤️❤️❤️❤️
@@ -1701,7 +1731,7 @@ def publish_quiz_results(attempt_ids):
         cursor.close()
         conn.close()
 
-# --- Delete a Student's Attempt ---❤️❤️❤️
+# --- Delete a Student's Attempt ---
 def delete_quiz_attempt(attempt_id):
     conn = get_db_connection()
     cursor = conn.cursor()
