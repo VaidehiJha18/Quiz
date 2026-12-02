@@ -3,6 +3,7 @@ import os
 import pymysql
 import certifi
 from flask import current_app
+from .config import Config
 
 def get_db_connection():
     # 1. NEW Active Aiven Host Domain
@@ -19,6 +20,12 @@ def get_db_connection():
     
     # 5. NEW Port from Dashboard
     port = 4000
+    # Fallback to Config values if current_app isn't fully ready or env vars are empty
+    host = current_app.config.get('DB_HOST') or Config.DB_HOST
+    user = current_app.config.get('DB_USER') or Config.DB_USER
+    password = current_app.config.get('DB_PASSWORD') or Config.DB_PASSWORD
+    db = current_app.config.get('DB_DATABASE') or Config.DB_DATABASE
+    port = current_app.config.get('DB_PORT') or Config.DB_PORT
 
     return pymysql.connect(
         host=host,

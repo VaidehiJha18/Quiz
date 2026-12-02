@@ -6,11 +6,11 @@ from dotenv import load_dotenv
 load_dotenv()
 
 class Config:
-    # Database
+    # Database (TiDB Cloud)
     DB_HOST = os.environ.get('DB_HOST', 'gateway01.ap-southeast-1.prod.aws.tidbcloud.com')
     DB_USER = os.environ.get('DB_USER', '28cPQL4bhapuvCC.root')
-    DB_PASSWORD = os.environ.get('DB_PASSWORD', '')
-    DB_DATABASE = os.environ.get('DB_DATABASE', 'dbquiz')
+    DB_PASSWORD = os.environ.get('DB_PASSWORD', '4ljGTRNuQ6d1AeNM')
+    DB_DATABASE = os.environ.get('DB_DATABASE', 'dbquiz')  # Change to 'sys' ONLY if your teammate imported tables directly into sys
     DB_PORT = int(os.environ.get('DB_PORT', 4000))
 
     # SQLALCHEMY_DATABASE_URI
@@ -25,5 +25,5 @@ class Config:
     DEBUG = True
     SESSION_COOKIE_SECURE = False  
     
-# --- Google Gemini AI API Key ---
+    # --- Google Gemini AI API Key ---
     GOOGLE_API_KEY = os.environ.get('GOOGLE_API_KEY', '')
