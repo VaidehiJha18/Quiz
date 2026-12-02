@@ -1,40 +1,27 @@
 import os
 import json
 import time
-try:
-    import PyPDF2
-except ImportError:
-    PyPDF2 = None
+import PyPDF2
 import docx
 import pymysql
-try:
-    from pptx import Presentation
-except ImportError:
-    Presentation = None
+from pptx import Presentation
 from flask import current_app
-try:
-    from google import genai
-    # from google.genai import types
-    # from google.genai import errors
-except ImportError:
-    genai = types = errors = None
-# from google import genai
-# from google.genai import types
-# from google.genai import errors
+
+# Google GenAI SDK imports (types & errors explicitly imported)
+from google import genai
+from google.genai import types
+from google.genai import errors
+
 from backend.extensions import get_db_connection
 
 # Comprehensive list of valid Google Gemini models with automatic fallback
-# Updated valid models list for google-genai
 CANDIDATE_GEMINI_MODELS = [
-    'gemini-1.5-flash',
     'gemini-2.5-flash',
-<<<<<<< Updated upstream
     'gemini-3.8-flash',
-=======
     # 'gemini-2.0-flash',
-    # 'gemini-3.5-flash',
->>>>>>> Stashed changes
+    # 'gemini-2.5-pro'
 ]
+
 # 1. Document Text Extraction Helpers
 def extract_text_from_pdf(file_path):
     text = ""
@@ -167,7 +154,7 @@ Each object in the array must contain:
 
             return json.loads(raw_text.strip())
 
-        except (errors.ClientError, errors.ServerError, Exception) as e:
+        except Exception as e:
             print(f"⚠️ Model '{model_name}' failed with: {e}. Trying fallback model...")
             last_exception = e
             time.sleep(1.5)
@@ -319,7 +306,6 @@ Return STRICTLY a raw JSON array without markdown code blocks. Each object MUST 
 
     last_exception = None
 
-    # Iterates across official Gemini models with auto-fallback
     for attempt, model_name in enumerate(CANDIDATE_GEMINI_MODELS, start=1):
         try:
             print(f"DEBUG: Attempting AI Paper Question generation using model '{model_name}' (Attempt {attempt}/{len(CANDIDATE_GEMINI_MODELS)})...")
@@ -348,7 +334,7 @@ Return STRICTLY a raw JSON array without markdown code blocks. Each object MUST 
 
             return json.loads(raw_text.strip())
 
-        except (errors.ServerError, errors.ClientError, Exception) as e:
+        except Exception as e:
             last_exception = e
             print(f"⚠️ Model '{model_name}' encountered: {e}. Falling back to next model...")
             time.sleep(1.5)
