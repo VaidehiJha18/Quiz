@@ -41,3 +41,5 @@ flask-excel
 python-dotenv
 certifi
 python-docx
+PyPDF2
+pdfplumber
