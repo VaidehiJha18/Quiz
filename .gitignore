@@ -209,3 +209,4 @@ test_quiz_generation.py
 *.sql
 
 .vscode/
+!mobile_application/lib/
