@@ -1,14 +1,16 @@
-
 //vaidehi
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/student_quiz_models.dart';
+import '../services/auth_service.dart';
 import '../services/student_service.dart';
+import 'login_screen.dart';
 import 'student_result_screen.dart';
 import 'take_quiz_screen.dart';
 
 class StudentPortalScreen extends StatefulWidget {
   final String studentId;
+  final String? userName;
   final String? authToken;
   final String? cookieHeader;
   final StudentProfile? initialProfile;
@@ -16,7 +18,8 @@ class StudentPortalScreen extends StatefulWidget {
 
   const StudentPortalScreen({
     super.key,
-    required this.studentId,
+    this.studentId = '',
+    this.userName,
     this.authToken,
     this.cookieHeader,
     this.initialProfile,
@@ -55,7 +58,9 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
     _profile = widget.initialProfile ??
         StudentProfile(
           id: widget.studentId,
-          name: 'Student',
+          name: (widget.userName != null && widget.userName!.isNotEmpty)
+              ? widget.userName!
+              : 'Student',
           enrollmentNo: 'N/A',
           email: '',
           division: '',
@@ -94,6 +99,19 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
         _loading = false;
       });
     }
+  }
+
+  Future<void> _handleLogout() async {
+    if (widget.onLogout != null) {
+      widget.onLogout!();
+      return;
+    }
+    await AuthService().logout();
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    );
   }
 
   Future<void> _openQuizByToken(
@@ -200,12 +218,11 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
             tooltip: 'Refresh',
             onPressed: _loadPortalData,
           ),
-          if (widget.onLogout != null)
-            IconButton(
-              icon: const Icon(Icons.logout),
-              tooltip: 'Logout',
-              onPressed: widget.onLogout,
-            ),
+          IconButton(
+            icon: const Icon(Icons.logout),
+            tooltip: 'Logout',
+            onPressed: _handleLogout,
+          ),
         ],
       ),
       body: _loading

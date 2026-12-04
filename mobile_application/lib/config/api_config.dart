@@ -18,11 +18,15 @@ class ApiConfig {
 
   // Professor endpoints (backend/routes/professor.py)
   static const String profAssignedMappingsUrl = '$baseUrl/prof/assigned-mappings';
+  static const String profMyCoursesUrl = '$baseUrl/prof/my-courses';
   static const String profQuizzesUrl = '$baseUrl/prof/quizzes';
+  static const String profQuizPreviewUrl = '$baseUrl/prof/quiz-preview';
+  static const String profQuestionsUrl = '$baseUrl/prof/questions';
   static const String profGenerateQuizUrl = '$baseUrl/prof/generate';
   static const String profDivisionsUrl = '$baseUrl/prof/divisions';
   static const String profPublishQuizUrl = '$baseUrl/prof/publish-quiz';
   static const String profQuizResultsUrl = '$baseUrl/prof/quiz-results';
+  static const String profPendingStudentsUrl = '$baseUrl/prof/quiz-pending-students';
   static const String profPublishResultsUrl = '$baseUrl/prof/publish-results';
 
   // Admin endpoints (backend/routes/admin.py)

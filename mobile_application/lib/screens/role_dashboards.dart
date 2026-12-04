@@ -93,7 +93,8 @@ class RoleDashboardScreen extends StatelessWidget {
               const SizedBox(height: 16),
               Text(
                 'Welcome, $userName!',
-                style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+                style:
+                    const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 8),
