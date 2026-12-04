@@ -9,7 +9,7 @@ class Config:
     # Database (TiDB Cloud)
     DB_HOST = os.environ.get('DB_HOST', 'gateway01.ap-southeast-1.prod.aws.tidbcloud.com')
     DB_USER = os.environ.get('DB_USER', '28cPQL4bhapuvCC.root')
-    DB_PASSWORD = os.environ.get('DB_PASSWORD', '4ljGTRNuQ6d1AeNM')
+    DB_PASSWORD = os.environ.get('DB_PASSWORD', 'v5PzB0NCP1QxKsz0')
     DB_DATABASE = os.environ.get('DB_DATABASE', 'dbquiz')  # Change to 'sys' ONLY if your teammate imported tables directly into sys
     DB_PORT = int(os.environ.get('DB_PORT', 4000))
 

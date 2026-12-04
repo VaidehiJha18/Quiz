@@ -16,7 +16,10 @@ class StudentPortalScreen extends StatefulWidget {
 
 class _StudentPortalScreenState extends State<StudentPortalScreen> {
   final _studentService = StudentService();
+  final _authService = AuthService();
   int _selectedTab = 0;
+
+  dynamic _profile;
 
   bool _loadingQuizzes = true;
   String? _quizError;
@@ -35,9 +38,16 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
 
   Future<void> _loadAllData() async {
     await Future.wait([
+      _loadProfile(),
       _loadDashboardQuizzes(),
       _loadHistory(),
     ]);
+  }
+
+  Future<void> _loadProfile() async {
+    final prof = await _authService.fetchProfile();
+    if (!mounted || prof == null) return;
+    setState(() => _profile = prof);
   }
 
   Future<void> _loadDashboardQuizzes() async {
@@ -69,7 +79,7 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
   }
 
   Future<void> _handleLogout() async {
-    await AuthService().logout();
+    await _authService.logout();
     if (!mounted) return;
     Navigator.pushReplacement(
       context,
@@ -77,63 +87,130 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
     );
   }
 
-Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
-  if (quiz.computedStatus == 'upcoming') {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('This quiz has not started yet. Check the start time.'),
-      ),
-    );
-    return;
-  }
-
-  if (quiz.quizToken.isEmpty) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Quiz token is missing. Pull down to refresh.'),
-      ),
-    );
-    return;
-  }
-
-  final startConfirmed = await showDialog<bool>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(quiz.quizTitle),
-      content: Text(
-        'Course: ${quiz.course}\n'
-        'Questions: ${quiz.totalQuestions}\n'
-        'Duration: ${quiz.timeLimit} mins\n\n'
-        'Proctoring Rules:\n'
-        '• The timer starts immediately once you begin.\n'
-        '• Switching apps or minimizing the screen logs a violation.\n'
-        '• 3 violations will auto-submit your quiz.',
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx, false),
-          child: const Text('Cancel'),
+  Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
+    if (quiz.computedStatus == 'upcoming') {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('This quiz has not started yet. Check the start time.'),
         ),
-        ElevatedButton(
-          onPressed: () => Navigator.pop(ctx, true),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.indigo,
-            foregroundColor: Colors.white,
+      );
+      return;
+    }
+
+    if (quiz.quizToken.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Quiz token is missing. Pull down to refresh.'),
+        ),
+      );
+      return;
+    }
+
+    final startConfirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(quiz.quizTitle),
+        content: Text(
+          'Course: ${quiz.course}\n'
+          'Questions: ${quiz.totalQuestions}\n'
+          'Duration: ${quiz.timeLimit} mins\n\n'
+          'Proctoring Rules:\n'
+          '• The timer starts immediately once you begin.\n'
+          '• Switching apps or minimizing the screen logs a violation.\n'
+          '• 3 violations will auto-submit your quiz.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
           ),
-          child: const Text('Begin Quiz'),
-        ),
-      ],
-    ),
-  );
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.indigo,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Begin Quiz'),
+          ),
+        ],
+      ),
+    );
 
-  if (startConfirmed == true && mounted) {
+    if (startConfirmed == true && mounted) {
+      final completed = await Navigator.push<bool>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => TakeQuizScreen(
+            quizToken: quiz.quizToken,
+            fallbackTitle: quiz.quizTitle,
+            fallbackTimeLimit: quiz.timeLimit,
+          ),
+        ),
+      );
+
+      if (completed == true) {
+        _loadAllData();
+      }
+    }
+  }
+
+  Future<void> _openJoinByCodeDialog() async {
+    final codeController = TextEditingController();
+
+    final rawInput = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Join Quiz via Code or Link'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Paste the quiz token or full quiz link shared by your professor:',
+              style: TextStyle(fontSize: 13, color: Colors.black54),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: codeController,
+              decoration: const InputDecoration(
+                labelText: 'Quiz Token or URL',
+                hintText: 'e.g., 9eeb11f5-f92',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, codeController.text.trim()),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.indigo,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Start Quiz'),
+          ),
+        ],
+      ),
+    );
+
+    codeController.dispose();
+    if (rawInput == null || rawInput.isEmpty || !mounted) return;
+
+    final token = rawInput.contains('/')
+        ? rawInput.split('/').where((s) => s.isNotEmpty).last
+        : rawInput;
+
     final completed = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => TakeQuizScreen(
-          quizToken: quiz.quizToken,
-          fallbackTitle: quiz.quizTitle,
-          fallbackTimeLimit: quiz.timeLimit,
+          quizToken: token,
+          fallbackTitle: 'Direct Quiz Attempt',
+          fallbackTimeLimit: 15,
         ),
       ),
     );
@@ -142,7 +219,6 @@ Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
       _loadAllData();
     }
   }
-}
 
   @override
   Widget build(BuildContext context) {
@@ -200,17 +276,29 @@ Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
     );
   }
 
-  // TAB 1: Dashboard & Available Quizzes
+  // TAB 1: Dashboard, Profile Summary & Available Quizzes
   Widget _buildQuizzesTab() {
     if (_loadingQuizzes) {
       return const Center(child: CircularProgressIndicator());
     }
 
+    final enrollment = _profile?['enrollment_no']?.toString() ??
+        _profile?['enrollment']?.toString() ??
+        '';
+    final email = _profile?['email']?.toString() ?? '';
+
+    final completedCount =
+        _history.where((h) => h.status.toLowerCase() == 'completed').length;
+    final missedCount =
+        _history.where((h) => h.status.toLowerCase() == 'missed').length;
+    final publishedCount = _history.where((h) => h.isPublished).length;
+
     return RefreshIndicator(
-      onRefresh: _loadDashboardQuizzes,
+      onRefresh: _loadAllData,
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          // Student Profile Banner
           Card(
             color: Colors.indigo,
             shape: RoundedRectangleBorder(
@@ -221,14 +309,14 @@ Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
               child: Row(
                 children: [
                   CircleAvatar(
-                    radius: 24,
+                    radius: 26,
                     backgroundColor: Colors.white,
                     child: Text(
                       widget.userName.isNotEmpty
                           ? widget.userName[0].toUpperCase()
                           : 'S',
                       style: const TextStyle(
-                        fontSize: 20,
+                        fontSize: 22,
                         fontWeight: FontWeight.bold,
                         color: Colors.indigo,
                       ),
@@ -247,11 +335,26 @@ Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${_quizzes.length} active or upcoming quiz(zes)',
-                          style: const TextStyle(color: Colors.white70),
-                        ),
+                        if (enrollment.isNotEmpty) ...[
+                          const SizedBox(height: 3),
+                          Text(
+                            'Enrollment: $enrollment',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
+                        if (email.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            email,
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -259,16 +362,80 @@ Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
               ),
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
+
+          // 4-Card KPI Summary Grid
+          Row(
+            children: [
+              _buildStatCard(
+                'Active Quizzes',
+                '${_quizzes.length}',
+                Colors.indigo,
+                () => setState(() => _selectedTab = 0),
+              ),
+              const SizedBox(width: 10),
+              _buildStatCard(
+                'Completed',
+                '$completedCount',
+                Colors.green.shade700,
+                () => setState(() {
+                  _historyFilter = 'Completed';
+                  _selectedTab = 1;
+                }),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              _buildStatCard(
+                'Missed',
+                '$missedCount',
+                Colors.red.shade700,
+                () => setState(() {
+                  _historyFilter = 'Missed';
+                  _selectedTab = 1;
+                }),
+              ),
+              const SizedBox(width: 10),
+              _buildStatCard(
+                'Published Results',
+                '$publishedCount',
+                Colors.teal.shade700,
+                () => setState(() => _selectedTab = 2),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Assigned Quizzes',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              ),
+              TextButton.icon(
+                onPressed: _openJoinByCodeDialog,
+                icon: const Icon(Icons.qr_code_scanner, size: 18),
+                label: const Text('Join via Code'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
           if (_quizError != null)
-            Center(child: Text(_quizError!, style: const TextStyle(color: Colors.red)))
+            Center(
+              child: Text(_quizError!, style: const TextStyle(color: Colors.red)),
+            )
           else if (_quizzes.isEmpty)
             const Padding(
-              padding: EdgeInsets.only(top: 48),
+              padding: EdgeInsets.only(top: 32),
               child: Center(
                 child: Text(
-                  'No active quizzes assigned right now.',
-                  style: TextStyle(color: Colors.black54, fontSize: 15),
+                  'No active quizzes assigned right now.\nTap "Join via Code" above if your professor shared a link.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.black54, fontSize: 14.5),
                 ),
               ),
             )
@@ -320,11 +487,19 @@ Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
                       const SizedBox(height: 8),
                       Row(
                         children: [
-                          const Icon(Icons.help_outline, size: 16, color: Colors.black54),
+                          const Icon(
+                            Icons.help_outline,
+                            size: 16,
+                            color: Colors.black54,
+                          ),
                           const SizedBox(width: 4),
                           Text('${quiz.totalQuestions} Qs'),
                           const SizedBox(width: 16),
-                          const Icon(Icons.timer_outlined, size: 16, color: Colors.black54),
+                          const Icon(
+                            Icons.timer_outlined,
+                            size: 16,
+                            color: Colors.black54,
+                          ),
                           const SizedBox(width: 4),
                           Text('${quiz.timeLimit} mins'),
                         ],
@@ -334,11 +509,14 @@ Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
                         width: double.infinity,
                         child: ElevatedButton.icon(
                           onPressed: () => _onStartQuizTap(quiz),
-                          icon: Icon(isAvailable ? Icons.play_arrow : Icons.schedule),
+                          icon: Icon(
+                            isAvailable ? Icons.play_arrow : Icons.schedule,
+                          ),
                           label: Text(isAvailable ? 'Start Quiz' : 'Scheduled'),
                           style: ElevatedButton.styleFrom(
-                            backgroundColor:
-                                isAvailable ? Colors.indigo : Colors.grey.shade400,
+                            backgroundColor: isAvailable
+                                ? Colors.indigo
+                                : Colors.grey.shade400,
                             foregroundColor: Colors.white,
                           ),
                         ),
@@ -353,38 +531,94 @@ Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
     );
   }
 
-  // TAB 2: Quiz History (All / Completed / Missed)
+  Widget _buildStatCard(
+    String label,
+    String value,
+    Color accentColor,
+    VoidCallback onTap,
+  ) {
+    return Expanded(
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Card(
+          margin: EdgeInsets.zero,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  value,
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: accentColor,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  label,
+                  style: const TextStyle(fontSize: 12.5, color: Colors.black54),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // TAB 2: Quiz History with Live Counts
   Widget _buildHistoryTab() {
     if (_loadingHistory) {
       return const Center(child: CircularProgressIndicator());
     }
+
+    final completedCount =
+        _history.where((h) => h.status.toLowerCase() == 'completed').length;
+    final missedCount =
+        _history.where((h) => h.status.toLowerCase() == 'missed').length;
 
     final filtered = _history.where((item) {
       if (_historyFilter == 'All') return true;
       return item.status.toLowerCase() == _historyFilter.toLowerCase();
     }).toList();
 
+    final filterOptions = [
+      {'key': 'All', 'label': 'All (${_history.length})'},
+      {'key': 'Completed', 'label': 'Completed ($completedCount)'},
+      {'key': 'Missed', 'label': 'Missed ($missedCount)'},
+    ];
+
     return RefreshIndicator(
       onRefresh: _loadHistory,
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Row(
-            children: ['All', 'Completed', 'Missed'].map((label) {
-              final selected = _historyFilter == label;
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  label: Text(label),
-                  selected: selected,
-                  onSelected: (_) => setState(() => _historyFilter = label),
-                ),
+          Wrap(
+            spacing: 8,
+            children: filterOptions.map((opt) {
+              final key = opt['key']!;
+              final label = opt['label']!;
+              return ChoiceChip(
+                label: Text(label),
+                selected: _historyFilter == key,
+                onSelected: (_) => setState(() => _historyFilter = key),
               );
             }).toList(),
           ),
           const SizedBox(height: 12),
           if (_historyError != null)
-            Center(child: Text(_historyError!, style: const TextStyle(color: Colors.red)))
+            Center(
+              child: Text(
+                _historyError!,
+                style: const TextStyle(color: Colors.red),
+              ),
+            )
           else if (filtered.isEmpty)
             const Padding(
               padding: EdgeInsets.only(top: 48),
@@ -416,7 +650,9 @@ Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
                       'Status: ${isMissed ? "Missed" : (item.isPublished ? "Result Published (Score: ${item.totalScore})" : "Result Pending")}',
                     ),
                   ),
-                  trailing: (!isMissed && item.isPublished && item.attemptId != null)
+                  trailing: (!isMissed &&
+                          item.isPublished &&
+                          item.attemptId != null)
                       ? ElevatedButton(
                           onPressed: () {
                             Navigator.push(
@@ -449,7 +685,7 @@ Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
     );
   }
 
-  // TAB 3: Published Results & Insights
+  // TAB 3: Published Results & Weak-Area Insights
   Widget _buildPublishedResultsTab() {
     if (_loadingHistory) {
       return const Center(child: CircularProgressIndicator());
