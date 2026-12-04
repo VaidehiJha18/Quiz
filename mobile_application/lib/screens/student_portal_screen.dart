@@ -1,517 +1,611 @@
+
+//vaidehi
+import 'dart:async';
 import 'package:flutter/material.dart';
-import '../services/auth_service.dart';
+import '../models/student_quiz_models.dart';
 import '../services/student_service.dart';
-import 'login_screen.dart';
 import 'student_result_screen.dart';
 import 'take_quiz_screen.dart';
 
 class StudentPortalScreen extends StatefulWidget {
-  final String userName;
+  final String studentId;
+  final String? authToken;
+  final String? cookieHeader;
+  final StudentProfile? initialProfile;
+  final VoidCallback? onLogout;
 
-  const StudentPortalScreen({super.key, required this.userName});
+  const StudentPortalScreen({
+    super.key,
+    required this.studentId,
+    this.authToken,
+    this.cookieHeader,
+    this.initialProfile,
+    this.onLogout,
+  });
 
   @override
   State<StudentPortalScreen> createState() => _StudentPortalScreenState();
 }
 
 class _StudentPortalScreenState extends State<StudentPortalScreen> {
-  final _studentService = StudentService();
-  int _selectedTab = 0;
+  late final StudentService _studentService;
+  int _navIndex = 0;
+  String _historyFilter = 'all';
 
-  bool _loadingQuizzes = true;
-  String? _quizError;
-  List<StudentQuizItem> _quizzes = [];
+  bool _loading = true;
+  String? _error;
 
-  bool _loadingHistory = true;
-  String? _historyError;
-  List<QuizHistoryItem> _history = [];
-  String _historyFilter = 'All';
+  StudentProfile? _profile;
+  StudentKpis _kpis = StudentKpis(
+    activeQuizzes: 0,
+    completed: 0,
+    missed: 0,
+    publishedResults: 0,
+  );
+  List<AvailableQuizItem> _availableQuizzes = [];
+  List<StudentHistoryItem> _history = [];
 
   @override
   void initState() {
     super.initState();
-    _loadAllData();
-  }
-
-  Future<void> _loadAllData() async {
-    await Future.wait([
-      _loadDashboardQuizzes(),
-      _loadHistory(),
-    ]);
-  }
-
-  Future<void> _loadDashboardQuizzes() async {
-    setState(() {
-      _loadingQuizzes = true;
-      _quizError = null;
-    });
-    final res = await _studentService.fetchDashboardQuizzes();
-    if (!mounted) return;
-    setState(() {
-      _loadingQuizzes = false;
-      _quizzes = res.quizzes;
-      _quizError = res.error;
-    });
-  }
-
-  Future<void> _loadHistory() async {
-    setState(() {
-      _loadingHistory = true;
-      _historyError = null;
-    });
-    final res = await _studentService.fetchQuizHistory();
-    if (!mounted) return;
-    setState(() {
-      _loadingHistory = false;
-      _history = res.items;
-      _historyError = res.error;
-    });
-  }
-
-  Future<void> _handleLogout() async {
-    await AuthService().logout();
-    if (!mounted) return;
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    _studentService = StudentService(
+      authToken: widget.authToken,
+      cookieHeader: widget.cookieHeader,
     );
+    _profile = widget.initialProfile ??
+        StudentProfile(
+          id: widget.studentId,
+          name: 'Student',
+          enrollmentNo: 'N/A',
+          email: '',
+          division: '',
+        );
+    _loadPortalData();
   }
 
-Future<void> _onStartQuizTap(StudentQuizItem quiz) async {
-  if (quiz.computedStatus == 'upcoming') {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('This quiz has not started yet. Check the start time.'),
-      ),
-    );
-    return;
-  }
+  Future<void> _loadPortalData() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
 
-  if (quiz.quizToken.isEmpty) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Quiz token is missing. Pull down to refresh.'),
-      ),
-    );
-    return;
-  }
+    try {
+      final results = await Future.wait<dynamic>([
+        _studentService.fetchAvailableQuizzes(),
+        _studentService.fetchQuizHistory(),
+      ]);
 
-  final startConfirmed = await showDialog<bool>(
-    context: context,
-    builder: (ctx) => AlertDialog(
-      title: Text(quiz.quizTitle),
-      content: Text(
-        'Course: ${quiz.course}\n'
-        'Questions: ${quiz.totalQuestions}\n'
-        'Duration: ${quiz.timeLimit} mins\n\n'
-        'Proctoring Rules:\n'
-        '• The timer starts immediately once you begin.\n'
-        '• Switching apps or minimizing the screen logs a violation.\n'
-        '• 3 violations will auto-submit your quiz.',
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx, false),
-          child: const Text('Cancel'),
-        ),
-        ElevatedButton(
-          onPressed: () => Navigator.pop(ctx, true),
-          style: ElevatedButton.styleFrom(
-            backgroundColor: Colors.indigo,
-            foregroundColor: Colors.white,
-          ),
-          child: const Text('Begin Quiz'),
-        ),
-      ],
-    ),
-  );
+      final available = results[0] as List<AvailableQuizItem>;
+      final history = results[1] as List<StudentHistoryItem>;
+      final kpis =
+          _studentService.computeKpis(available: available, history: history);
 
-  if (startConfirmed == true && mounted) {
-    final completed = await Navigator.push<bool>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => TakeQuizScreen(
-          quizToken: quiz.quizToken,
-          fallbackTitle: quiz.quizTitle,
-          fallbackTimeLimit: quiz.timeLimit,
-        ),
-      ),
-    );
-
-    if (completed == true) {
-      _loadAllData();
+      if (!mounted) return;
+      setState(() {
+        _availableQuizzes = available;
+        _history = history;
+        _kpis = kpis;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _error = e.toString().replaceFirst('Exception: ', '');
+        _loading = false;
+      });
     }
   }
-}
+
+  Future<void> _openQuizByToken(
+    String rawTokenOrUrl, {
+    String? fallbackTitle,
+  }) async {
+    final token = StudentService.extractQuizToken(rawTokenOrUrl);
+    if (token.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please enter a valid quiz code or link.')),
+      );
+      return;
+    }
+
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => TakeQuizScreen(
+          token: token,
+          studentId: widget.studentId,
+          authToken: widget.authToken,
+          cookieHeader: widget.cookieHeader,
+          fallbackTitle: fallbackTitle,
+        ),
+      ),
+    );
+
+    _loadPortalData();
+  }
+
+  Future<void> _showJoinViaCodeDialog() async {
+    final controller = TextEditingController();
+    final submitted = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Join Quiz via Code / Link'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Paste a quiz token or link to start your exam directly.',
+              style: TextStyle(fontSize: 13, color: Colors.black54),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'Quiz Token or URL',
+                hintText: 'e.g. fac0a6d4-71b or /student/take-quiz/...',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+
+    if (submitted != null && submitted.trim().isNotEmpty) {
+      await _openQuizByToken(submitted);
+    }
+  }
+
+  List<StudentHistoryItem> get _filteredHistory {
+    if (_historyFilter == 'completed') {
+      return _history
+          .where((h) => h.status.contains('complet') || h.isPublished)
+          .toList();
+    }
+    if (_historyFilter == 'missed') {
+      return _history.where((h) => h.status.contains('miss')).toList();
+    }
+    return _history;
+  }
+
+  List<StudentHistoryItem> get _publishedResults {
+    return _history
+        .where((h) => h.isPublished || h.status.contains('publish'))
+        .toList();
+  }
 
   @override
   Widget build(BuildContext context) {
     final titles = ['Available Quizzes', 'Quiz History', 'Published Results'];
 
     return Scaffold(
-      backgroundColor: Colors.grey.shade100,
       appBar: AppBar(
-        title: Text(titles[_selectedTab]),
-        backgroundColor: Colors.indigo,
+        backgroundColor: const Color(0xFF3F51B5),
         foregroundColor: Colors.white,
+        title: Text(titles[_navIndex]),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Refresh',
-            onPressed: _loadAllData,
+            onPressed: _loadPortalData,
           ),
-          IconButton(
-            icon: const Icon(Icons.logout),
-            tooltip: 'Logout',
-            onPressed: _handleLogout,
-          ),
-        ],
-      ),
-      body: IndexedStack(
-        index: _selectedTab,
-        children: [
-          _buildQuizzesTab(),
-          _buildHistoryTab(),
-          _buildPublishedResultsTab(),
-        ],
-      ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _selectedTab,
-        selectedItemColor: Colors.indigo,
-        onTap: (index) => setState(() => _selectedTab = index),
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.assignment_outlined),
-            activeIcon: Icon(Icons.assignment),
-            label: 'Quizzes',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.history_outlined),
-            activeIcon: Icon(Icons.history),
-            label: 'History',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.analytics_outlined),
-            activeIcon: Icon(Icons.analytics),
-            label: 'Results',
-          ),
-        ],
-      ),
-    );
-  }
-
-  // TAB 1: Dashboard & Available Quizzes
-  Widget _buildQuizzesTab() {
-    if (_loadingQuizzes) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
-    return RefreshIndicator(
-      onRefresh: _loadDashboardQuizzes,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Card(
-            color: Colors.indigo,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
+          if (widget.onLogout != null)
+            IconButton(
+              icon: const Icon(Icons.logout),
+              tooltip: 'Logout',
+              onPressed: widget.onLogout,
             ),
-            child: Padding(
-              padding: const EdgeInsets.all(18),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 24,
-                    backgroundColor: Colors.white,
-                    child: Text(
-                      widget.userName.isNotEmpty
-                          ? widget.userName[0].toUpperCase()
-                          : 'S',
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.indigo,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Welcome, ${widget.userName}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          '${_quizzes.length} active or upcoming quiz(zes)',
-                          style: const TextStyle(color: Colors.white70),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          if (_quizError != null)
-            Center(child: Text(_quizError!, style: const TextStyle(color: Colors.red)))
-          else if (_quizzes.isEmpty)
-            const Padding(
-              padding: EdgeInsets.only(top: 48),
-              child: Center(
-                child: Text(
-                  'No active quizzes assigned right now.',
-                  style: TextStyle(color: Colors.black54, fontSize: 15),
-                ),
-              ),
-            )
-          else
-            ..._quizzes.map((quiz) {
-              final isAvailable = quiz.computedStatus == 'available';
-              return Card(
-                margin: const EdgeInsets.only(bottom: 12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+        ],
+      ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? _buildErrorState()
+              : RefreshIndicator(
+                  onRefresh: _loadPortalData,
+                  child: ListView(
+                    padding: const EdgeInsets.all(16),
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              quiz.quizTitle,
-                              style: const TextStyle(
-                                fontSize: 17,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                          Chip(
-                            label: Text(
-                              isAvailable ? 'AVAILABLE' : 'UPCOMING',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: isAvailable
-                                    ? Colors.green.shade800
-                                    : Colors.orange.shade800,
-                              ),
-                            ),
-                            backgroundColor: isAvailable
-                                ? Colors.green.shade50
-                                : Colors.orange.shade50,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text('Course: ${quiz.course}'),
-                      Text('Professor: ${quiz.teacher}'),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          const Icon(Icons.help_outline, size: 16, color: Colors.black54),
-                          const SizedBox(width: 4),
-                          Text('${quiz.totalQuestions} Qs'),
-                          const SizedBox(width: 16),
-                          const Icon(Icons.timer_outlined, size: 16, color: Colors.black54),
-                          const SizedBox(width: 4),
-                          Text('${quiz.timeLimit} mins'),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton.icon(
-                          onPressed: () => _onStartQuizTap(quiz),
-                          icon: Icon(isAvailable ? Icons.play_arrow : Icons.schedule),
-                          label: Text(isAvailable ? 'Start Quiz' : 'Scheduled'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor:
-                                isAvailable ? Colors.indigo : Colors.grey.shade400,
-                            foregroundColor: Colors.white,
-                          ),
-                        ),
-                      ),
+                      _buildProfileAndKpis(),
+                      const SizedBox(height: 16),
+                      if (_navIndex == 0) _buildAvailableQuizzesTab(),
+                      if (_navIndex == 1) _buildHistoryTab(),
+                      if (_navIndex == 2) _buildPublishedResultsTab(),
                     ],
                   ),
                 ),
-              );
-            }),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _navIndex,
+        onDestinationSelected: (idx) => setState(() => _navIndex = idx),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.quiz_outlined),
+            label: 'Quizzes',
+          ),
+          NavigationDestination(icon: Icon(Icons.history), label: 'History'),
+          NavigationDestination(icon: Icon(Icons.bar_chart), label: 'Results'),
         ],
       ),
     );
   }
 
-  // TAB 2: Quiz History (All / Completed / Missed)
-  Widget _buildHistoryTab() {
-    if (_loadingHistory) {
-      return const Center(child: CircularProgressIndicator());
-    }
+  Widget _buildErrorState() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _error!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.red),
+            ),
+            const SizedBox(height: 12),
+            ElevatedButton(
+              onPressed: _loadPortalData,
+              child: const Text('Retry'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
-    final filtered = _history.where((item) {
-      if (_historyFilter == 'All') return true;
-      return item.status.toLowerCase() == _historyFilter.toLowerCase();
-    }).toList();
-
-    return RefreshIndicator(
-      onRefresh: _loadHistory,
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Row(
-            children: ['All', 'Completed', 'Missed'].map((label) {
-              final selected = _historyFilter == label;
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: ChoiceChip(
-                  label: Text(label),
-                  selected: selected,
-                  onSelected: (_) => setState(() => _historyFilter = label),
-                ),
-              );
-            }).toList(),
+  Widget _buildProfileAndKpis() {
+    final profile = _profile;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: const Color(0xFF3F51B5),
+            borderRadius: BorderRadius.circular(14),
           ),
-          const SizedBox(height: 12),
-          if (_historyError != null)
-            Center(child: Text(_historyError!, style: const TextStyle(color: Colors.red)))
-          else if (filtered.isEmpty)
-            const Padding(
-              padding: EdgeInsets.only(top: 48),
-              child: Center(
+          child: Row(
+            children: [
+              CircleAvatar(
+                radius: 24,
+                backgroundColor: Colors.white,
                 child: Text(
-                  'No quiz history records found.',
-                  style: TextStyle(color: Colors.black54),
+                  (profile?.name.isNotEmpty == true ? profile!.name[0] : 'S')
+                      .toUpperCase(),
+                  style: const TextStyle(
+                    color: Color(0xFF3F51B5),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 18,
+                  ),
                 ),
               ),
-            )
-          else
-            ...filtered.map((item) {
-              final isMissed = item.status.toLowerCase() == 'missed';
-              return Card(
-                margin: const EdgeInsets.only(bottom: 12),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: ListTile(
-                  contentPadding: const EdgeInsets.all(14),
-                  title: Text(
-                    item.quizTitle,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  subtitle: Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Text(
-                      'Course: ${item.course} • Prof: ${item.teacher}\n'
-                      'Status: ${isMissed ? "Missed" : (item.isPublished ? "Result Published (Score: ${item.totalScore})" : "Result Pending")}',
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Welcome, ${profile?.name ?? 'Student'}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                  ),
-                  trailing: (!isMissed && item.isPublished && item.attemptId != null)
-                      ? ElevatedButton(
-                          onPressed: () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => StudentResultScreen(
-                                  attemptId: item.attemptId!,
-                                  quizTitle: item.quizTitle,
-                                ),
-                              ),
-                            );
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.indigo,
-                            foregroundColor: Colors.white,
-                          ),
-                          child: const Text('Result'),
-                        )
-                      : Chip(
-                          label: Text(
-                            isMissed ? 'Missed' : 'Pending',
-                            style: const TextStyle(fontSize: 12),
-                          ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Enrollment: ${profile?.enrollmentNo ?? 'N/A'}${profile?.division.isNotEmpty == true ? ' • Div ${profile!.division}' : ''}',
+                      style:
+                          const TextStyle(color: Colors.white70, fontSize: 13),
+                    ),
+                    if ((profile?.email ?? '').isNotEmpty)
+                      Text(
+                        profile!.email,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
                         ),
+                      ),
+                  ],
                 ),
-              );
-            }),
-        ],
-      ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        GridView.count(
+          crossAxisCount: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          crossAxisSpacing: 10,
+          mainAxisSpacing: 10,
+          childAspectRatio: 1.9,
+          children: [
+            _KpiCard(
+              label: 'Active Quizzes',
+              value: _kpis.activeQuizzes.toString(),
+              color: const Color(0xFF3F51B5),
+            ),
+            _KpiCard(
+              label: 'Completed',
+              value: _kpis.completed.toString(),
+              color: Colors.teal,
+            ),
+            _KpiCard(
+              label: 'Missed',
+              value: _kpis.missed.toString(),
+              color: Colors.orange.shade800,
+            ),
+            _KpiCard(
+              label: 'Published Results',
+              value: _kpis.publishedResults.toString(),
+              color: Colors.green.shade700,
+            ),
+          ],
+        ),
+      ],
     );
   }
 
-  // TAB 3: Published Results & Insights
-  Widget _buildPublishedResultsTab() {
-    if (_loadingHistory) {
-      return const Center(child: CircularProgressIndicator());
-    }
-
-    final published = _history
-        .where((item) => item.isPublished && item.attemptId != null)
-        .toList();
-
-    if (published.isEmpty) {
-      return const Center(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Text(
-            'No published results yet.\nOnce your professor publishes marks, scorecards and weak-area insights will appear here.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.black54, fontSize: 15),
+  Widget _buildAvailableQuizzesTab() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        OutlinedButton.icon(
+          onPressed: _showJoinViaCodeDialog,
+          icon: const Icon(Icons.link),
+          label: const Text('Join via Code / Link'),
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(vertical: 12),
           ),
         ),
+        const SizedBox(height: 14),
+        if (_availableQuizzes.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 32),
+            child: Center(
+              child: Text(
+                'No active or upcoming quizzes assigned right now.',
+                style: TextStyle(color: Colors.black54),
+              ),
+            ),
+          )
+        else
+          ..._availableQuizzes.map(
+            (quiz) => Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            quiz.title,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        Chip(label: Text(quiz.status.toUpperCase())),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '${quiz.course} • Prof. ${quiz.professorName}',
+                      style: const TextStyle(
+                        color: Colors.black54,
+                        fontSize: 13,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '${quiz.questionCount} Questions • ${quiz.durationMinutes} mins • Window: ${quiz.windowText} • Due: ${quiz.dueDateText}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Colors.black87,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.amber.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text(
+                        'Once you start, a timer runs continuously and proctoring/anti-cheat rules apply.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () => _openQuizByToken(
+                          quiz.token,
+                          fallbackTitle: quiz.title,
+                        ),
+                        icon: const Icon(Icons.play_arrow),
+                        label: const Text('Start Quiz'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildHistoryTab() {
+    final items = _filteredHistory;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          children: [
+            ChoiceChip(
+              label: const Text('All'),
+              selected: _historyFilter == 'all',
+              onSelected: (_) => setState(() => _historyFilter = 'all'),
+            ),
+            ChoiceChip(
+              label: const Text('Completed'),
+              selected: _historyFilter == 'completed',
+              onSelected: (_) => setState(() => _historyFilter = 'completed'),
+            ),
+            ChoiceChip(
+              label: const Text('Missed'),
+              selected: _historyFilter == 'missed',
+              onSelected: (_) => setState(() => _historyFilter = 'missed'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (items.isEmpty)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 28),
+            child: Center(child: Text('No quiz history found for this filter.')),
+          )
+        else
+          ...items.map(
+            (item) => Card(
+              margin: const EdgeInsets.only(bottom: 10),
+              child: ListTile(
+                title: Text(
+                  item.title,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  '${item.course} • Prof: ${item.professorName}\nStatus: ${item.status.toUpperCase()}${item.score != null ? ' (Score: ${item.score})' : ''}',
+                ),
+                isThreeLine: true,
+                trailing: item.isPublished && item.attemptId.isNotEmpty
+                    ? FilledButton(
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => StudentResultScreen(
+                                attemptId: item.attemptId,
+                                authToken: widget.authToken,
+                                cookieHeader: widget.cookieHeader,
+                              ),
+                            ),
+                          );
+                        },
+                        child: const Text('Result'),
+                      )
+                    : Chip(label: Text(item.status.toUpperCase())),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildPublishedResultsTab() {
+    final published = _publishedResults;
+    if (published.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 32),
+        child: Center(child: Text('No published results available yet.')),
       );
     }
 
-    return RefreshIndicator(
-      onRefresh: _loadHistory,
-      child: ListView.builder(
-        padding: const EdgeInsets.all(16),
-        itemCount: published.length,
-        itemBuilder: (context, index) {
-          final item = published[index];
-          return Card(
-            margin: const EdgeInsets.only(bottom: 12),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
+    return Column(
+      children: published.map((item) {
+        final denom = (item.totalMarks != null && item.totalMarks! > 0)
+            ? item.totalMarks!.toStringAsFixed(1)
+            : 'N/A';
+        final scoreText =
+            item.score != null ? item.score!.toStringAsFixed(1) : '0.0';
+        return Card(
+          margin: const EdgeInsets.only(bottom: 10),
+          child: ListTile(
+            leading: const Icon(Icons.emoji_events, color: Color(0xFF3F51B5)),
+            title: Text(
+              item.title,
+              style: const TextStyle(fontWeight: FontWeight.w600),
             ),
-            child: ListTile(
-              contentPadding: const EdgeInsets.all(14),
-              leading: CircleAvatar(
-                backgroundColor: Colors.indigo.shade50,
-                child: const Icon(Icons.emoji_events, color: Colors.indigo),
-              ),
-              title: Text(
-                item.quizTitle,
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-              subtitle: Text(
-                '${item.course} • Score: ${item.totalScore} / ${item.totalQuestions}',
-              ),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => StudentResultScreen(
-                      attemptId: item.attemptId!,
-                      quizTitle: item.quizTitle,
-                    ),
-                  ),
-                );
-              },
+            subtitle: Text('${item.course} • Score: $scoreText / $denom'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: item.attemptId.isEmpty
+                ? null
+                : () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => StudentResultScreen(
+                          attemptId: item.attemptId,
+                          authToken: widget.authToken,
+                          cookieHeader: widget.cookieHeader,
+                        ),
+                      ),
+                    );
+                  },
+          ),
+        );
+      }).toList(),
+    );
+  }
+}
+
+class _KpiCard extends StatelessWidget {
+  final String label;
+  final String value;
+  final Color color;
+
+  const _KpiCard({
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.bold,
+              color: color,
             ),
-          );
-        },
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12, color: Colors.black54),
+          ),
+        ],
       ),
     );
   }

@@ -10,6 +10,8 @@ class LoginResult {
   final String? userId;
   final String? userName;
   final String? role;
+  final String? cookieHeader;
+  final Map<String, dynamic>? userJson;
 
   LoginResult({
     required this.success,
@@ -17,6 +19,8 @@ class LoginResult {
     this.userId,
     this.userName,
     this.role,
+    this.cookieHeader,
+    this.userJson,
   });
 }
 
@@ -50,10 +54,13 @@ class AuthService {
       final data = jsonDecode(response.body);
 
       if (response.statusCode == 200 && data['user'] != null) {
-        final user = data['user'];
-        final id = user['id'].toString();
-        final name = user['name'].toString();
-        final role = user['role'].toString();
+        final rawUser = data['user'];
+        final userMap = rawUser is Map<String, dynamic>
+            ? rawUser
+            : Map<String, dynamic>.from(rawUser as Map);
+        final id = userMap['id'].toString();
+        final name = userMap['name'].toString();
+        final role = userMap['role'].toString();
 
         // Save user details securely on device
         await _storage.write(key: 'user_id', value: id);
@@ -61,9 +68,10 @@ class AuthService {
         await _storage.write(key: 'user_role', value: role);
 
         // Capture Flask session cookie so future API calls stay authenticated
+        String? sessionCookie;
         final rawCookie = response.headers['set-cookie'];
         if (rawCookie != null && rawCookie.isNotEmpty) {
-          final sessionCookie = rawCookie.split(';').first;
+          sessionCookie = rawCookie.split(';').first;
           await _storage.write(key: 'session_cookie', value: sessionCookie);
         }
 
@@ -72,6 +80,8 @@ class AuthService {
           userId: id,
           userName: name,
           role: role,
+          cookieHeader: sessionCookie,
+          userJson: userMap,
         );
       } else {
         return LoginResult(

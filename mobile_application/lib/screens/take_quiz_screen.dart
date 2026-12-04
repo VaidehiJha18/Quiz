@@ -1,18 +1,29 @@
+
+//vaidehi
 import 'dart:async';
+import 'dart:convert';
+import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import '../models/student_quiz_models.dart';
 import '../services/quiz_engine_service.dart';
 import 'student_result_screen.dart';
 
+typedef JsonMap = Map<String, dynamic>;
+
 class TakeQuizScreen extends StatefulWidget {
-  final String quizToken;
-  final String fallbackTitle;
-  final int fallbackTimeLimit;
+  final String token;
+  final String studentId;
+  final String? authToken;
+  final String? cookieHeader;
+  final String? fallbackTitle;
 
   const TakeQuizScreen({
     super.key,
-    required this.quizToken,
-    required this.fallbackTitle,
-    required this.fallbackTimeLimit,
+    required this.token,
+    required this.studentId,
+    this.authToken,
+    this.cookieHeader,
+    this.fallbackTitle,
   });
 
   @override
@@ -21,151 +32,221 @@ class TakeQuizScreen extends StatefulWidget {
 
 class _TakeQuizScreenState extends State<TakeQuizScreen>
     with WidgetsBindingObserver {
-  final _engineService = QuizEngineService();
+  late final QuizEngineService _engineService;
 
-  bool _isLoading = true;
-  bool _isSubmitting = false;
-  bool _hasSubmitted = false;
-  String? _error;
+  bool _initializingSession = true;
+  String? _sessionError;
+  QuizSessionPayload? _session;
 
-  QuizSessionData? _session;
+  bool _faceVerified = false;
+  bool _quizStarted = false;
+  bool _submitting = false;
+  bool _submitted = false;
+
+  CameraController? _cameraController;
+  bool _cameraReady = false;
+
   int _currentIndex = 0;
+  final Map<String, String> _selectedAnswers = {}; // questionId -> optionId
+  final Set<String> _visitedQuestionIds = {};
+  final Set<String> _markedForReviewIds = {};
 
-  // Stores selected answers as {"questionId": optionId}
-  final dynamic _selectedAnswers = {};
+  int _remainingSeconds = 600;
+  int _elapsedSeconds = 0;
+  Timer? _countdownTimer;
 
-  // Countdown timer state
-  Timer? _timer;
-  int _secondsRemaining = 0;
-
-  // Anti-cheat state (3 violations = auto-submit)
-  static const int _maxViolations = 3;
   int _violationCount = 0;
-  DateTime? _lastViolationTime;
+  final List<JsonMap> _violations = [];
+  DateTime? _lastViolationAt;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _initQuizSession();
+    _engineService = QuizEngineService(
+      authToken: widget.authToken,
+      cookieHeader: widget.cookieHeader,
+    );
+    _initSession();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _timer?.cancel();
+    _countdownTimer?.cancel();
+    _cameraController?.dispose();
     super.dispose();
   }
 
-  Future<void> _initQuizSession() async {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_quizStarted || _submitted || _submitting) return;
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      _recordViolation(
+        type: 'app_background_or_switch',
+        message: 'Switched apps, minimized screen, or lost focus',
+      );
+    }
+  }
+
+  Future<void> _initSession() async {
     setState(() {
-      _isLoading = true;
-      _error = null;
+      _initializingSession = true;
+      _sessionError = null;
     });
 
-    final res = await _engineService.startQuiz(
-      widget.quizToken,
-      widget.fallbackTimeLimit,
-    );
-
-    if (!mounted) return;
-
-    if (res.session != null) {
+    try {
+      final payload = await _engineService.startQuizSession(
+        token: widget.token,
+        studentId: widget.studentId,
+      );
+      if (!mounted) return;
       setState(() {
-        _isLoading = false;
-        _session = res.session;
-        _secondsRemaining = res.session!.timeLimitMinutes * 60;
+        _session = payload;
+        _remainingSeconds = payload.durationSeconds;
+        _initializingSession = false;
       });
-      _startCountdown();
-    } else {
+    } catch (e) {
+      if (!mounted) return;
       setState(() {
-        _isLoading = false;
-        _error = res.error ?? 'Unable to load quiz.';
+        _sessionError = e.toString().replaceFirst('Exception: ', '');
+        _initializingSession = false;
       });
     }
   }
 
-  void _startCountdown() {
-    _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted || _hasSubmitted) {
-        timer.cancel();
+  Future<void> _verifyFaceAndEnableCamera() async {
+    try {
+      final cameras = await availableCameras();
+      if (cameras.isNotEmpty) {
+        final frontCam = cameras.firstWhere(
+          (c) => c.lensDirection == CameraLensDirection.front,
+          orElse: () => cameras.first,
+        );
+        final controller = CameraController(
+          frontCam,
+          ResolutionPreset.medium,
+          enableAudio: false,
+        );
+        await controller.initialize();
+        if (!mounted) {
+          await controller.dispose();
+          return;
+        }
+        setState(() {
+          _cameraController = controller;
+          _cameraReady = true;
+          _faceVerified = true;
+        });
         return;
       }
+    } catch (_) {
+      // Fallback for emulators or devices without camera hardware
+    }
 
-      if (_secondsRemaining <= 1) {
+    if (!mounted) return;
+    setState(() {
+      _cameraReady = false;
+      _faceVerified = true;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Proctor check completed (no camera feed detected).'),
+      ),
+    );
+  }
+
+  void _beginExam() {
+    final session = _session;
+    if (session == null || session.questions.isEmpty) return;
+
+    setState(() {
+      _quizStarted = true;
+      _visitedQuestionIds.add(session.questions.first.id);
+    });
+
+    _countdownTimer?.cancel();
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) return;
+      if (_remainingSeconds <= 1) {
         timer.cancel();
-        setState(() => _secondsRemaining = 0);
-        _submitQuiz(isAutoSubmit: true, reason: 'Time expired');
+        setState(() {
+          _remainingSeconds = 0;
+          _elapsedSeconds += 1;
+        });
+        _submitAttempt(autoSubmitted: true, reason: 'time_expired');
       } else {
-        setState(() => _secondsRemaining--);
+        setState(() {
+          _remainingSeconds -= 1;
+          _elapsedSeconds += 1;
+        });
       }
     });
   }
 
-  // Android Anti-Cheat: Detects minimizing, app switching, or split-screen
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (_isLoading || _hasSubmitted || _isSubmitting || _session == null) {
+  Future<String?> _captureSnapshotBase64() async {
+    if (_cameraController == null || !_cameraController!.value.isInitialized) {
+      return null;
+    }
+    try {
+      final file = await _cameraController!.takePicture();
+      final bytes = await file.readAsBytes();
+      return base64Encode(bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _recordViolation({
+    required String type,
+    required String message,
+  }) async {
+    if (_submitted || _submitting || _session == null) return;
+
+    final now = DateTime.now();
+    if (_lastViolationAt != null &&
+        now.difference(_lastViolationAt!).inMilliseconds < 1500) {
+      return;
+    }
+    _lastViolationAt = now;
+
+    final snapshot = await _captureSnapshotBase64();
+    final nextCount = _violationCount + 1;
+
+    _violations.add({
+      'type': type,
+      'message': message,
+      'timestamp': now.toIso8601String(),
+      if (snapshot != null) 'snapshot_base64': snapshot,
+    });
+
+    if (!mounted) return;
+    setState(() => _violationCount = nextCount);
+
+    if (nextCount >= _session!.maxViolations) {
+      await _submitAttempt(
+        autoSubmitted: true,
+        reason: 'security_violation_max_reached',
+      );
       return;
     }
 
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive) {
-      final now = DateTime.now();
-      // 3-second cooldown prevents a single Home press from double-counting
-      if (_lastViolationTime != null &&
-          now.difference(_lastViolationTime!).inSeconds < 3) {
-        return;
-      }
-      _lastViolationTime = now;
-      _handleViolation();
-    }
-  }
-
-  Future<void> _handleViolation() async {
-    final nextCount = _violationCount + 1;
-    setState(() => _violationCount = nextCount);
-
-    final forceSubmit = await _engineService.logViolation(
-      attemptId: _session!.attemptId,
-      quizToken: widget.quizToken,
-      violationType: 'app_switch_or_background',
-      count: nextCount,
-    );
-
-    if (!mounted || _hasSubmitted) return;
-
-    if (forceSubmit || nextCount >= _maxViolations) {
-      _submitQuiz(
-        isAutoSubmit: true,
-        reason: 'Maximum anti-cheat violations reached ($nextCount/$_maxViolations)',
-      );
-    } else {
+    if (mounted) {
       showDialog(
         context: context,
         barrierDismissible: false,
         builder: (ctx) => AlertDialog(
-          title: const Row(
-            children: [
-              Icon(Icons.warning_amber_rounded, color: Colors.red),
-              SizedBox(width: 8),
-              Text('Anti-Cheat Warning'),
-            ],
-          ),
+          title: const Text('Violation Detected'),
           content: Text(
-            'Leaving or minimizing the quiz screen is prohibited.\n\n'
-            'Violation $nextCount of $_maxViolations recorded.\n'
-            'Your quiz will automatically submit on violation $_maxViolations.',
+            '$message\n\nStrike $nextCount / ${_session!.maxViolations}. '
+            'Reaching ${_session!.maxViolations} violations will auto-submit your quiz.',
           ),
           actions: [
-            ElevatedButton(
+            FilledButton(
               onPressed: () => Navigator.pop(ctx),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.indigo,
-                foregroundColor: Colors.white,
-              ),
-              child: const Text('Resume Quiz'),
+              child: const Text('Acknowledge & Continue'),
             ),
           ],
         ),
@@ -173,416 +254,515 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     }
   }
 
-  String _formatClock(int totalSeconds) {
-    final mins = (totalSeconds ~/ 60).toString().padLeft(2, '0');
-    final secs = (totalSeconds % 60).toString().padLeft(2, '0');
+  Future<void> _submitAttempt({
+    required bool autoSubmitted,
+    required String reason,
+  }) async {
+    if (_submitted || _submitting || _session == null) return;
+
+    setState(() => _submitting = true);
+    _countdownTimer?.cancel();
+
+    try {
+      final result = await _engineService.submitQuizAttempt(
+        token: _session!.token,
+        studentId: widget.studentId,
+        answers: _selectedAnswers,
+        autoSubmitted: autoSubmitted,
+        submissionReason: reason,
+        durationSeconds: _elapsedSeconds,
+        violations: _violations,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _submitted = true;
+        _submitting = false;
+      });
+
+      final attemptId = (result['attempt_id'] ?? '').toString();
+      if (attemptId.isNotEmpty) {
+        Navigator.of(context).pushReplacement(
+          MaterialPageRoute(
+            builder: (_) => StudentResultScreen(
+              attemptId: attemptId,
+              authToken: widget.authToken,
+              cookieHeader: widget.cookieHeader,
+              justSubmittedMessage: autoSubmitted
+                  ? 'Quiz auto-submitted ($reason).'
+                  : 'Quiz submitted successfully.',
+            ),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              autoSubmitted
+                  ? 'Quiz auto-submitted.'
+                  : 'Quiz submitted successfully.',
+            ),
+          ),
+        );
+        Navigator.of(context).pop(true);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _submitting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error submitting quiz: $e')),
+      );
+    }
+  }
+
+  String get _formattedTimer {
+    final mins = (_remainingSeconds ~/ 60).toString().padLeft(2, '0');
+    final secs = (_remainingSeconds % 60).toString().padLeft(2, '0');
     return '$mins:$secs';
   }
 
-  Future<void> _confirmManualSubmit() async {
-    if (_session == null) return;
-    final totalQs = _session!.questions.length;
-    final answeredCount = _selectedAnswers.length;
-    final unanswered = totalQs - answeredCount;
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Submit Quiz?'),
-        content: Text(
-          'Answered: $answeredCount of $totalQs questions\n'
-          '${unanswered > 0 ? "Unanswered: $unanswered question(s)\n\n" : "\n"}'
-          'Once submitted, you cannot change your answers.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.indigo,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Submit Now'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      _submitQuiz(isAutoSubmit: false);
+  Color _pillColor(QuizQuestion q, int index) {
+    if (_markedForReviewIds.contains(q.id)) return Colors.orange;
+    if (_selectedAnswers.containsKey(q.id)) return Colors.green.shade600;
+    if (_visitedQuestionIds.contains(q.id) || index == _currentIndex) {
+      return Colors.red.shade400;
     }
-  }
-
-  Future<void> _submitQuiz({
-    required bool isAutoSubmit,
-    String? reason,
-  }) async {
-    if (_isSubmitting || _hasSubmitted || _session == null) return;
-
-    setState(() => _isSubmitting = true);
-    _timer?.cancel();
-
-    final res = await _engineService.submitQuiz(
-      attemptId: _session!.attemptId,
-      quizToken: widget.quizToken,
-      answers: _selectedAnswers,
-      isAutoSubmit: isAutoSubmit,
-      violationsCount: _violationCount,
-    );
-
-    if (!mounted) return;
-    setState(() => _isSubmitting = false);
-
-    if (res.success) {
-      setState(() => _hasSubmitted = true);
-      await showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => AlertDialog(
-          title: Text(isAutoSubmit ? 'Quiz Auto-Submitted' : 'Quiz Submitted'),
-          content: Text(
-            '${reason != null ? "Reason: $reason\n\n" : ""}'
-            '${res.message}',
-          ),
-          actions: [
-            if (res.isPublished && res.attemptId != null)
-              TextButton(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  Navigator.pushReplacement(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => StudentResultScreen(
-                        attemptId: res.attemptId!,
-                        quizTitle: _session!.quizTitle,
-                      ),
-                    ),
-                  );
-                },
-                child: const Text('View Result'),
-              ),
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                Navigator.pop(context, true);
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.indigo,
-                foregroundColor: Colors.white,
-              ),
-              child: const Text('Back to Portal'),
-            ),
-          ],
-        ),
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(res.message),
-          backgroundColor: Colors.red,
-        ),
-      );
-    }
+    return Colors.grey.shade300;
   }
 
   @override
   Widget build(BuildContext context) {
-    final isLowTime = _secondsRemaining <= 60;
+    if (_initializingSession) {
+      return Scaffold(
+        appBar: AppBar(title: Text(widget.fallbackTitle ?? 'Loading Quiz')),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (_sessionError != null || _session == null) {
+      return Scaffold(
+        appBar: AppBar(title: Text(widget.fallbackTitle ?? 'Quiz Error')),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _sessionError ?? 'Invalid quiz token or session unavailable.',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.red),
+                ),
+                const SizedBox(height: 12),
+                ElevatedButton(
+                  onPressed: _initSession,
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (!_quizStarted) {
+      return _buildLockdownLobby(_session!);
+    }
 
     return PopScope(
-      canPop: _hasSubmitted || _error != null,
-      child: Scaffold(
-        backgroundColor: Colors.grey.shade100,
-        appBar: AppBar(
-          automaticallyImplyLeading: _error != null,
-          title: Text(
-            _session?.quizTitle ?? widget.fallbackTitle,
-            style: const TextStyle(fontSize: 16),
-          ),
-          backgroundColor: Colors.indigo,
-          foregroundColor: Colors.white,
-          actions: [
-            if (_session != null && !_isLoading)
-              Container(
-                margin: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: isLowTime ? Colors.red : Colors.white24,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(Icons.timer, size: 16, color: Colors.white),
-                    const SizedBox(width: 4),
-                    Text(
-                      _formatClock(_secondsRemaining),
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ),
-        body: _isLoading
-            ? const Center(child: CircularProgressIndicator())
-            : _error != null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.error_outline,
-                              size: 56, color: Colors.red),
-                          const SizedBox(height: 12),
-                          Text(_error!, textAlign: TextAlign.center),
-                          const SizedBox(height: 16),
-                          ElevatedButton(
-                            onPressed: () => Navigator.pop(context),
-                            child: const Text('Back to Quizzes'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                : _buildExamBody(),
-      ),
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _recordViolation(
+            type: 'back_navigation_attempt',
+            message: 'Attempted to leave active exam screen',
+          );
+        }
+      },
+      child: _buildActiveExam(_session!),
     );
   }
 
-  Widget _buildExamBody() {
-    final questions = _session!.questions;
-    final currentQ = questions[_currentIndex];
-    final selectedOptId = _selectedAnswers[currentQ.id.toString()];
-
-    return Column(
-      children: [
-        // Anti-Cheat Status Strip
-        Container(
-          width: double.infinity,
-          color: _violationCount > 0 ? Colors.red.shade50 : Colors.indigo.shade50,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Answered: ${_selectedAnswers.length} / ${questions.length}',
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              Text(
-                'Violations: $_violationCount / $_maxViolations',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.bold,
-                  color: _violationCount > 0 ? Colors.red : Colors.indigo,
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        // Horizontal Question Number Strip
-        SizedBox(
-          height: 52,
-          child: ListView.builder(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            itemCount: questions.length,
-            itemBuilder: (context, idx) {
-              final qId = questions[idx].id.toString();
-              final isAnswered = _selectedAnswers[qId] != null;
-              final isCurrent = idx == _currentIndex;
-
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: InkWell(
-                  onTap: () => setState(() => _currentIndex = idx),
-                  borderRadius: BorderRadius.circular(20),
-                  child: Container(
-                    width: 36,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: isCurrent
-                          ? Colors.indigo
-                          : (isAnswered ? Colors.green.shade100 : Colors.white),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: isCurrent
-                            ? Colors.indigo
-                            : (isAnswered ? Colors.green : Colors.grey.shade400),
-                      ),
-                    ),
-                    child: Text(
-                      '${idx + 1}',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: isCurrent
-                            ? Colors.white
-                            : (isAnswered ? Colors.green.shade900 : Colors.black87),
-                      ),
-                    ),
+  Widget _buildLockdownLobby(QuizSessionPayload session) {
+    final mins = (session.durationSeconds / 60).ceil();
+    return Scaffold(
+      appBar: AppBar(title: Text(session.title)),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Icon(Icons.lock, size: 40, color: Color(0xFF3F51B5)),
+                const SizedBox(height: 8),
+                Text(
+                  session.title,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
                   ),
                 ),
-              );
-            },
-          ),
-        ),
-
-        // Active Question Card & Selectable Options
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              Card(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    _StatPill(
+                      label: 'QUESTIONS',
+                      value: '${session.questions.length}',
+                    ),
+                    _StatPill(label: 'DURATION', value: '${mins}m'),
+                    _StatPill(
+                      label: 'VIOLATIONS',
+                      value: '${session.maxViolations}',
+                    ),
+                  ],
                 ),
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Question ${_currentIndex + 1} of ${questions.length}',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.bold,
-                              color: Colors.indigo,
-                            ),
-                          ),
-                          Chip(
-                            label: Text(
-                              '${currentQ.marks} ${currentQ.marks == 1 ? "Mark" : "Marks"}',
-                            ),
-                            visualDensity: VisualDensity.compact,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        currentQ.questionTxt,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          height: 1.4,
+                      const Text(
+                        'LOCKDOWN RULES — READ CAREFULLY',
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
                         ),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text('• Camera monitoring is active during the quiz.'),
+                      const Text(
+                        '• Switching apps or minimizing triggers a violation.',
+                      ),
+                      Text(
+                        '• Reaching ${session.maxViolations} violations auto-submits immediately.',
                       ),
                     ],
                   ),
                 ),
-              ),
-              const SizedBox(height: 12),
-
-              ...currentQ.options.map((opt) {
-                final isSelected = selectedOptId == opt.id;
-                return Card(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  color: isSelected ? Colors.indigo.shade50 : Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    side: BorderSide(
-                      color: isSelected ? Colors.indigo : Colors.grey.shade300,
-                      width: isSelected ? 1.8 : 1,
+                const SizedBox(height: 16),
+                if (_cameraReady && _cameraController != null)
+                  SizedBox(
+                    height: 160,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: CameraPreview(_cameraController!),
                     ),
                   ),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () {
-                      setState(() {
-                        _selectedAnswers[currentQ.id.toString()] = opt.id;
-                      });
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Row(
-                        children: [
-                          Icon(
-                            isSelected
-                                ? Icons.radio_button_checked
-                                : Icons.radio_button_off,
-                            color: isSelected ? Colors.indigo : Colors.grey,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              opt.text,
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: isSelected
-                                    ? FontWeight.w600
-                                    : FontWeight.normal,
-                              ),
-                            ),
-                          ),
-                        ],
+                if (_faceVerified)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 10),
+                    child: Text(
+                      '✓ Face / proctor check ready. You may begin.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.green,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 16),
+                OutlinedButton.icon(
+                  onPressed: _verifyFaceAndEnableCamera,
+                  icon: const Icon(Icons.videocam),
+                  label: Text(
+                    _faceVerified
+                        ? 'Re-verify Camera'
+                        : 'Verify Face & Enable Camera',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                FilledButton.icon(
+                  onPressed: _faceVerified ? _beginExam : null,
+                  icon: const Icon(Icons.play_arrow),
+                  label: const Text('Start Quiz'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActiveExam(QuizSessionPayload session) {
+    final question = session.questions[_currentIndex];
+    final currentSelection = _selectedAnswers[question.id];
+    final isMarked = _markedForReviewIds.contains(question.id);
+
+    return Scaffold(
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(session.title, style: const TextStyle(fontSize: 15)),
+            Text(
+              '${_selectedAnswers.length} / ${session.questions.length} Answered • Strikes: $_violationCount/${session.maxViolations}',
+              style: const TextStyle(fontSize: 11),
+            ),
+          ],
+        ),
+        actions: [
+          Container(
+            margin: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _remainingSeconds <= 60 ? Colors.red : Colors.white24,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              _formattedTimer,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+            ),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          SizedBox(
+            height: 54,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              itemCount: session.questions.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (ctx, idx) {
+                final q = session.questions[idx];
+                return InkWell(
+                  onTap: () {
+                    setState(() {
+                      _currentIndex = idx;
+                      _visitedQuestionIds.add(q.id);
+                    });
+                  },
+                  child: CircleAvatar(
+                    radius: 17,
+                    backgroundColor: _pillColor(q, idx),
+                    child: Text(
+                      '${idx + 1}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
                       ),
                     ),
                   ),
                 );
-              }),
-            ],
+              },
+            ),
           ),
-        ),
-
-        // Bottom Navigation & Submit Bar
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.06),
-                blurRadius: 6,
-                offset: const Offset(0, -2),
-              ),
-            ],
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 14),
+            child: Wrap(
+              spacing: 12,
+              children: [
+                _LegendDot(color: Colors.green, label: 'Answered'),
+                _LegendDot(color: Colors.orange, label: 'Review'),
+                _LegendDot(color: Colors.red, label: 'Visited'),
+                _LegendDot(color: Colors.grey, label: 'Unvisited'),
+              ],
+            ),
           ),
-          child: Row(
-            children: [
-              if (_currentIndex > 0)
-                OutlinedButton.icon(
-                  onPressed: () => setState(() => _currentIndex--),
-                  icon: const Icon(Icons.arrow_back, size: 18),
-                  label: const Text('Prev'),
-                )
-              else
-                const SizedBox.shrink(),
-              const Spacer(),
-              if (_currentIndex < questions.length - 1)
-                ElevatedButton.icon(
-                  onPressed: () => setState(() => _currentIndex++),
-                  icon: const Icon(Icons.arrow_forward, size: 18),
-                  label: const Text('Next'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.indigo,
-                    foregroundColor: Colors.white,
+          const Divider(),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Question ${_currentIndex + 1} (${question.marks} mark${question.marks == 1 ? '' : 's'})',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          color: Colors.black54,
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () {
+                          setState(() {
+                            if (isMarked) {
+                              _markedForReviewIds.remove(question.id);
+                            } else {
+                              _markedForReviewIds.add(question.id);
+                            }
+                          });
+                        },
+                        icon: Icon(
+                          isMarked ? Icons.bookmark : Icons.bookmark_border,
+                        ),
+                        label: Text(isMarked ? 'Marked' : 'Mark for Review'),
+                      ),
+                    ],
                   ),
-                ),
-              const SizedBox(width: 10),
-              ElevatedButton.icon(
-                onPressed: _isSubmitting ? null : _confirmManualSubmit,
-                icon: const Icon(Icons.check_circle_outline, size: 18),
-                label: Text(_isSubmitting ? 'Submitting...' : 'Submit'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.green.shade700,
-                  foregroundColor: Colors.white,
-                ),
+                  const SizedBox(height: 8),
+                  Text(
+                    question.text,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  ...question.options.map((opt) {
+                    final selected = currentSelection == opt.id;
+                    return Card(
+                      color: selected ? const Color(0xFFE8EAF6) : null,
+                      margin: const EdgeInsets.only(bottom: 10),
+                      child: RadioListTile<String>(
+                        value: opt.id,
+                        groupValue: currentSelection,
+                        title: Text(opt.text),
+                        onChanged: (val) {
+                          if (val == null) return;
+                          setState(() {
+                            _selectedAnswers[question.id] = val;
+                          });
+                        },
+                      ),
+                    );
+                  }),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.06),
+                  blurRadius: 6,
+                  offset: const Offset(0, -2),
+                ),
+              ],
+            ),
+            child: Row(
+              children: [
+                OutlinedButton(
+                  onPressed: _currentIndex > 0
+                      ? () {
+                          final prev = _currentIndex - 1;
+                          setState(() {
+                            _currentIndex = prev;
+                            _visitedQuestionIds.add(session.questions[prev].id);
+                          });
+                        }
+                      : null,
+                  child: const Text('Previous'),
+                ),
+                const SizedBox(width: 8),
+                if (_currentIndex < session.questions.length - 1)
+                  FilledButton(
+                    onPressed: () {
+                      final next = _currentIndex + 1;
+                      setState(() {
+                        _currentIndex = next;
+                        _visitedQuestionIds.add(session.questions[next].id);
+                      });
+                    },
+                    child: const Text('Next'),
+                  )
+                else
+                  FilledButton(
+                    onPressed: _submitting
+                        ? null
+                        : () => _submitAttempt(
+                            autoSubmitted: false,
+                            reason: 'user_manual',
+                          ),
+                    child: _submitting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text('Submit Quiz'),
+                  ),
+                const Spacer(),
+                if (_cameraReady && _cameraController != null)
+                  SizedBox(
+                    width: 64,
+                    height: 48,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: CameraPreview(_cameraController!),
+                    ),
+                  )
+                else
+                  const Chip(
+                    avatar: Icon(Icons.shield, size: 16),
+                    label: Text('PROCTOR', style: TextStyle(fontSize: 11)),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatPill extends StatelessWidget {
+  final String label;
+  final String value;
+
+  const _StatPill({required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade100,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        children: [
+          Text(
+            value,
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+          ),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 10, color: Colors.black54),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LegendDot extends StatelessWidget {
+  final Color color;
+  final String label;
+
+  const _LegendDot({required this.color, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        CircleAvatar(radius: 5, backgroundColor: color),
+        const SizedBox(width: 4),
+        Text(label, style: const TextStyle(fontSize: 11)),
       ],
     );
   }

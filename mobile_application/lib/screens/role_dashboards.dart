@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../models/student_quiz_models.dart';
 import '../services/auth_service.dart';
 import 'login_screen.dart';
 import 'professor_portal_screen.dart';
@@ -7,11 +8,19 @@ import 'student_portal_screen.dart';
 class RoleDashboardScreen extends StatelessWidget {
   final String userName;
   final String role;
+  final String? studentId;
+  final String? authToken;
+  final String? cookieHeader;
+  final Map<String, dynamic>? userJson;
 
   const RoleDashboardScreen({
     super.key,
     required this.userName,
     required this.role,
+    this.studentId,
+    this.authToken,
+    this.cookieHeader,
+    this.userJson,
   });
 
   Future<void> _handleLogout(BuildContext context) async {
@@ -25,10 +34,32 @@ class RoleDashboardScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final normalizedRole = role.toLowerCase();
+    final normalizedRole = role.toLowerCase().trim();
 
     if (normalizedRole == 'student') {
-      return StudentPortalScreen(userName: userName);
+      final resolvedStudentId = (studentId != null && studentId!.isNotEmpty)
+          ? studentId!
+          : (userJson?['id'] ?? userJson?['user_id'] ?? userJson?['student_id'] ?? userName)
+              .toString();
+
+      final initialProfile = StudentProfile(
+        id: resolvedStudentId,
+        name: userName,
+        enrollmentNo: (userJson?['enrollment_no'] ??
+                userJson?['enrollmentNo'] ??
+                'N/A')
+            .toString(),
+        email: (userJson?['email'] ?? '').toString(),
+        division: (userJson?['division'] ?? userJson?['div'] ?? '').toString(),
+      );
+
+      return StudentPortalScreen(
+        studentId: resolvedStudentId,
+        authToken: authToken,
+        cookieHeader: cookieHeader,
+        initialProfile: initialProfile,
+        onLogout: () => _handleLogout(context),
+      );
     }
 
     if (normalizedRole == 'professor') {

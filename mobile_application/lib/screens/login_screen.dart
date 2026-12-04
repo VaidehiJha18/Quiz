@@ -45,12 +45,21 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() => _isLoading = false);
 
     if (result.success) {
+      final cookie =
+          (result.cookieHeader != null && result.cookieHeader!.isNotEmpty)
+              ? result.cookieHeader
+              : await _authService.getSessionCookie();
+
+      if (!mounted) return;
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
           builder: (_) => RoleDashboardScreen(
             userName: result.userName ?? 'User',
             role: result.role ?? 'student',
+            studentId: result.userId,
+            cookieHeader: cookie,
+            userJson: result.userJson,
           ),
         ),
       );
