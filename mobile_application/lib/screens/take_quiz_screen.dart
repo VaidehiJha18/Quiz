@@ -1,10 +1,10 @@
-
 //vaidehi
 import 'dart:async';
 import 'dart:convert';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import '../models/student_quiz_models.dart';
+import '../services/proctor_face_service.dart';
 import '../services/quiz_engine_service.dart';
 import 'student_result_screen.dart';
 
@@ -33,18 +33,23 @@ class TakeQuizScreen extends StatefulWidget {
 class _TakeQuizScreenState extends State<TakeQuizScreen>
     with WidgetsBindingObserver {
   late final QuizEngineService _engineService;
+  final ProctorFaceService _proctorFaceService = ProctorFaceService();
 
   bool _initializingSession = true;
   String? _sessionError;
   QuizSessionPayload? _session;
 
   bool _faceVerified = false;
+  bool _isVerifyingFace = false;
+  String? _faceStatusMessage;
   bool _quizStarted = false;
   bool _submitting = false;
   bool _submitted = false;
 
   CameraController? _cameraController;
   bool _cameraReady = false;
+  bool _isProcessingFrame = false;
+  DateTime _lastFrameCheckAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   int _currentIndex = 0;
   final Map<String, String> _selectedAnswers = {}; // questionId -> optionId
@@ -74,7 +79,14 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _countdownTimer?.cancel();
-    _cameraController?.dispose();
+    final cam = _cameraController;
+    if (cam != null) {
+      if (cam.value.isStreamingImages) {
+        cam.stopImageStream().catchError((_) {});
+      }
+      cam.dispose();
+    }
+    _proctorFaceService.dispose();
     super.dispose();
   }
 
@@ -118,6 +130,14 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   }
 
   Future<void> _verifyFaceAndEnableCamera() async {
+    if (_isVerifyingFace) return;
+
+    setState(() {
+      _isVerifyingFace = true;
+      _faceVerified = false;
+      _faceStatusMessage = 'Starting camera and checking your face...';
+    });
+
     try {
       final cameras = await availableCameras();
       if (cameras.isNotEmpty) {
@@ -125,6 +145,16 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
           (c) => c.lensDirection == CameraLensDirection.front,
           orElse: () => cameras.first,
         );
+
+        final oldController = _cameraController;
+        _cameraController = null;
+        if (oldController != null) {
+          if (oldController.value.isStreamingImages) {
+            await oldController.stopImageStream().catchError((_) {});
+          }
+          await oldController.dispose();
+        }
+
         final controller = CameraController(
           frontCam,
           ResolutionPreset.medium,
@@ -135,37 +165,149 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
           await controller.dispose();
           return;
         }
+
         setState(() {
           _cameraController = controller;
           _cameraReady = true;
-          _faceVerified = true;
         });
+
+        _proctorFaceService.resetStreaks();
+        final completer = Completer<String?>();
+
+        await controller.startImageStream((CameraImage image) async {
+          if (completer.isCompleted || _isProcessingFrame) return;
+          _isProcessingFrame = true;
+          try {
+            final issueMsg = await _proctorFaceService.verifySingleFaceReady(
+              image,
+              frontCam,
+              controller.value.deviceOrientation,
+            );
+            if (issueMsg == null) {
+              if (!completer.isCompleted) completer.complete(null);
+            } else if (mounted && !completer.isCompleted) {
+              setState(() => _faceStatusMessage = issueMsg);
+            }
+          } catch (e) {
+            if (!completer.isCompleted) {
+              completer.complete('Face check error: $e');
+            }
+          } finally {
+            _isProcessingFrame = false;
+          }
+        });
+
+        final errorMsg = await completer.future.timeout(
+          const Duration(seconds: 8),
+          onTimeout: () =>
+              _faceStatusMessage ??
+              'Could not verify face. Please look straight at the camera.',
+        );
+
+        if (controller.value.isStreamingImages) {
+          await controller.stopImageStream().catchError((_) {});
+        }
+
+        if (!mounted) return;
+        if (errorMsg == null) {
+          setState(() {
+            _faceVerified = true;
+            _isVerifyingFace = false;
+            _faceStatusMessage = 'Face verified. You may start the quiz.';
+          });
+        } else {
+          setState(() {
+            _faceVerified = false;
+            _isVerifyingFace = false;
+            _faceStatusMessage = errorMsg;
+          });
+        }
         return;
       }
-    } catch (_) {
-      // Fallback for emulators or devices without camera hardware
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _cameraReady = false;
+        _faceVerified = false;
+        _isVerifyingFace = false;
+        _faceStatusMessage = 'Camera initialization failed: $e';
+      });
+      return;
     }
 
     if (!mounted) return;
     setState(() {
       _cameraReady = false;
-      _faceVerified = true;
+      _faceVerified = false;
+      _isVerifyingFace = false;
+      _faceStatusMessage = 'No camera detected on this device.';
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Proctor check completed (no camera feed detected).'),
-      ),
-    );
   }
 
-  void _beginExam() {
+  Future<void> _startLiveFaceStream() async {
+    final controller = _cameraController;
+    if (controller == null || !controller.value.isInitialized) return;
+    if (controller.value.isStreamingImages) return;
+
+    _proctorFaceService.resetStreaks();
+    final camera = controller.description;
+
+    await controller.startImageStream((CameraImage image) async {
+      if (!_quizStarted || _submitted || _submitting || _isProcessingFrame) {
+        return;
+      }
+
+      final now = DateTime.now();
+      if (now.difference(_lastFrameCheckAt).inMilliseconds < 800) return;
+      _lastFrameCheckAt = now;
+
+      _isProcessingFrame = true;
+      try {
+        final issue = await _proctorFaceService.evaluateLiveFrame(
+          image,
+          camera,
+          controller.value.deviceOrientation,
+        );
+        if (!mounted || !_quizStarted || _submitted || _submitting) return;
+
+        switch (issue) {
+          case ProctorIssue.noFace:
+            await _recordViolation(
+              type: 'no_face_detected',
+              message: 'No face detected in camera frame',
+            );
+            break;
+          case ProctorIssue.multipleFaces:
+            await _recordViolation(
+              type: 'multiple_faces_detected',
+              message: 'Multiple faces detected in camera frame',
+            );
+            break;
+          case ProctorIssue.lookingAway:
+            await _recordViolation(
+              type: 'looking_away',
+              message: 'Candidate looking away from screen',
+            );
+            break;
+          case ProctorIssue.none:
+            break;
+        }
+      } finally {
+        _isProcessingFrame = false;
+      }
+    });
+  }
+
+  Future<void> _beginExam() async {
     final session = _session;
-    if (session == null || session.questions.isEmpty) return;
+    if (session == null || session.questions.isEmpty || !_faceVerified) return;
 
     setState(() {
       _quizStarted = true;
       _visitedQuestionIds.add(session.questions.first.id);
     });
+
+    await _startLiveFaceStream();
 
     _countdownTimer?.cancel();
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
@@ -187,14 +329,26 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   }
 
   Future<String?> _captureSnapshotBase64() async {
-    if (_cameraController == null || !_cameraController!.value.isInitialized) {
+    final controller = _cameraController;
+    if (controller == null || !controller.value.isInitialized) {
       return null;
     }
     try {
-      final file = await _cameraController!.takePicture();
+      // Stop image stream temporarily if needed before takePicture on some devices
+      final wasStreaming = controller.value.isStreamingImages;
+      if (wasStreaming) {
+        await controller.stopImageStream().catchError((_) {});
+      }
+      final file = await controller.takePicture();
       final bytes = await file.readAsBytes();
+      if (wasStreaming && _quizStarted && !_submitted && !_submitting) {
+        await _startLiveFaceStream();
+      }
       return base64Encode(bytes);
     } catch (_) {
+      if (_quizStarted && !_submitted && !_submitting) {
+        await _startLiveFaceStream();
+      }
       return null;
     }
   }
@@ -207,7 +361,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
 
     final now = DateTime.now();
     if (_lastViolationAt != null &&
-        now.difference(_lastViolationAt!).inMilliseconds < 1500) {
+        now.difference(_lastViolationAt!).inMilliseconds < 2500) {
       return;
     }
     _lastViolationAt = now;
@@ -262,6 +416,9 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
 
     setState(() => _submitting = true);
     _countdownTimer?.cancel();
+    if (_cameraController?.value.isStreamingImages == true) {
+      await _cameraController!.stopImageStream().catchError((_) {});
+    }
 
     try {
       final result = await _engineService.submitQuizAttempt(
@@ -457,31 +614,37 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                       child: CameraPreview(_cameraController!),
                     ),
                   ),
-                if (_faceVerified)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 10),
+                if (_faceStatusMessage != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
                     child: Text(
-                      '✓ Face / proctor check ready. You may begin.',
+                      _faceVerified
+                          ? '✓ $_faceStatusMessage'
+                          : _faceStatusMessage!,
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: Colors.green,
+                        color: _faceVerified ? Colors.green : Colors.orange.shade800,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
                 const SizedBox(height: 16),
                 OutlinedButton.icon(
-                  onPressed: _verifyFaceAndEnableCamera,
+                  onPressed: _isVerifyingFace ? null : _verifyFaceAndEnableCamera,
                   icon: const Icon(Icons.videocam),
                   label: Text(
-                    _faceVerified
-                        ? 'Re-verify Camera'
-                        : 'Verify Face & Enable Camera',
+                    _isVerifyingFace
+                        ? 'Checking Face...'
+                        : (_faceVerified
+                            ? 'Re-verify Camera'
+                            : 'Verify Face & Enable Camera'),
                   ),
                 ),
                 const SizedBox(height: 10),
                 FilledButton.icon(
-                  onPressed: _faceVerified ? _beginExam : null,
+                  onPressed: (_faceVerified && !_isVerifyingFace)
+                      ? _beginExam
+                      : null,
                   icon: const Icon(Icons.play_arrow),
                   label: const Text('Start Quiz'),
                 ),
