@@ -1,4 +1,3 @@
-import 'dart:typed_data';
 import 'dart:ui';
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
@@ -40,7 +39,8 @@ class ProctorFaceService {
     CameraDescription camera,
     DeviceOrientation deviceOrientation,
   ) async {
-    final inputImage = _inputImageFromCameraImage(image, camera, deviceOrientation);
+    final inputImage =
+        _inputImageFromCameraImage(image, camera, deviceOrientation);
     if (inputImage == null) return null;
 
     final faces = await _detector.processImage(inputImage);
@@ -66,7 +66,8 @@ class ProctorFaceService {
     CameraDescription camera,
     DeviceOrientation deviceOrientation,
   ) async {
-    final inputImage = _inputImageFromCameraImage(image, camera, deviceOrientation);
+    final inputImage =
+        _inputImageFromCameraImage(image, camera, deviceOrientation);
     if (inputImage == null) return ProctorIssue.none;
 
     final faces = await _detector.processImage(inputImage);
@@ -97,7 +98,7 @@ class ProctorFaceService {
     _multiFaceStreak = 0;
 
     final face = faces.first;
-    final yaw = face.headEulerAngleY ?? 0.0;   // left / right turn
+    final yaw = face.headEulerAngleY ?? 0.0; // left / right turn
     final pitch = face.headEulerAngleX ?? 0.0; // up / down tilt
     final isLookingAway = yaw.abs() > 28 || pitch.abs() > 25;
 
@@ -138,43 +139,84 @@ class ProctorFaceService {
       rotation = InputImageRotationValue.fromRawValue(compensated);
     }
 
-    if (rotation == null) return null;
+    if (rotation == null || image.planes.isEmpty) return null;
 
-    final format = InputImageFormatValue.fromRawValue(image.format.raw);
-    if (format == null) return null;
-
-    if (defaultTargetPlatform == TargetPlatform.android &&
-        format == InputImageFormat.nv21 &&
-        image.planes.length == 1) {
+    // 1. iOS BGRA8888 single-plane format
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      final plane = image.planes.first;
       return InputImage.fromBytes(
-        bytes: image.planes.first.bytes,
+        bytes: plane.bytes,
         metadata: InputImageMetadata(
           size: Size(image.width.toDouble(), image.height.toDouble()),
           rotation: rotation,
-          format: format,
-          bytesPerRow: image.planes.first.bytesPerRow,
+          format: InputImageFormat.bgra8888,
+          bytesPerRow: plane.bytesPerRow,
         ),
       );
     }
 
-    // Fallback when multiple planes are present (e.g., BGRA8888 on iOS or YUV420 on Android)
-    final WriteBuffer allBytes = WriteBuffer();
-    for (final Plane plane in image.planes) {
-      allBytes.putUint8List(plane.bytes);
+    // 2. Android native NV21 single-plane format
+    if (image.planes.length == 1) {
+      final plane = image.planes.first;
+      return InputImage.fromBytes(
+        bytes: plane.bytes,
+        metadata: InputImageMetadata(
+          size: Size(image.width.toDouble(), image.height.toDouble()),
+          rotation: rotation,
+          format: InputImageFormat.nv21,
+          bytesPerRow: plane.bytesPerRow,
+        ),
+      );
     }
-    final bytes = allBytes.done().buffer.asUint8List();
 
-    return InputImage.fromBytes(
-      bytes: bytes,
-      metadata: InputImageMetadata(
-        size: Size(image.width.toDouble(), image.height.toDouble()),
-        rotation: rotation,
-        format: defaultTargetPlatform == TargetPlatform.iOS
-            ? InputImageFormat.bgra8888
-            : format,
-        bytesPerRow: image.planes.first.bytesPerRow,
-      ),
-    );
+    // 3. Android 3-plane YUV_420_888 -> packed NV21 conversion (fixes IllegalArgumentException)
+    if (image.planes.length == 3) {
+      final nv21Bytes = _yuv420ToNv21(image);
+      return InputImage.fromBytes(
+        bytes: nv21Bytes,
+        metadata: InputImageMetadata(
+          size: Size(image.width.toDouble(), image.height.toDouble()),
+          rotation: rotation,
+          format: InputImageFormat.nv21,
+          bytesPerRow: image.width,
+        ),
+      );
+    }
+
+    return null;
+  }
+
+  Uint8List _yuv420ToNv21(CameraImage image) {
+    final width = image.width;
+    final height = image.height;
+    final yPlane = image.planes[0];
+    final uPlane = image.planes[1];
+    final vPlane = image.planes[2];
+
+    final nv21 = Uint8List(width * height * 3 ~/ 2);
+    int offset = 0;
+
+    // Copy Y plane row by row (strips any row stride padding)
+    for (int row = 0; row < height; row++) {
+      final rowStart = row * yPlane.bytesPerRow;
+      nv21.setRange(offset, offset + width, yPlane.bytes, rowStart);
+      offset += width;
+    }
+
+    // Interleave V and U planes into NV21 format (V first, then U)
+    final uvHeight = height ~/ 2;
+    final uvWidth = width ~/ 2;
+    final uvPixelStride = uPlane.bytesPerPixel ?? 1;
+
+    for (int row = 0; row < uvHeight; row++) {
+      for (int col = 0; col < uvWidth; col++) {
+        final uvIndex = row * uPlane.bytesPerRow + col * uvPixelStride;
+        nv21[offset++] = vPlane.bytes[uvIndex];
+        nv21[offset++] = uPlane.bytes[uvIndex];
+      }
+    }
+
+    return nv21;
   }
 
   Future<void> dispose() async {
