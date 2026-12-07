@@ -1,8 +1,9 @@
-//vaidehi
 import 'dart:async';
 import 'dart:convert';
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../models/student_quiz_models.dart';
 import '../services/proctor_face_service.dart';
 import '../services/quiz_engine_service.dart';
@@ -32,8 +33,14 @@ class TakeQuizScreen extends StatefulWidget {
 
 class _TakeQuizScreenState extends State<TakeQuizScreen>
     with WidgetsBindingObserver {
+  static const EventChannel _proctorEventChannel =
+      EventChannel('exam_proctor/events');
+  static const MethodChannel _proctorControlChannel =
+      MethodChannel('exam_proctor/control');
+
   late final QuizEngineService _engineService;
   final ProctorFaceService _proctorFaceService = ProctorFaceService();
+  StreamSubscription<dynamic>? _proctorEventSubscription;
 
   bool _initializingSession = true;
   String? _sessionError;
@@ -42,6 +49,11 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   bool _faceVerified = false;
   bool _isVerifyingFace = false;
   String? _faceStatusMessage;
+
+  bool _dndAccessGranted = false;
+  bool _iosFocusConfirmed = false;
+  bool _iosGuidedAccessOn = false;
+
   bool _quizStarted = false;
   bool _submitting = false;
   bool _submitted = false;
@@ -52,7 +64,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   DateTime _lastFrameCheckAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   int _currentIndex = 0;
-  final Map<String, String> _selectedAnswers = {}; // questionId -> optionId
+  final Map<String, String> _selectedAnswers = {};
   final Set<String> _visitedQuestionIds = {};
   final Set<String> _markedForReviewIds = {};
 
@@ -63,6 +75,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   int _violationCount = 0;
   final List<JsonMap> _violations = [];
   DateTime? _lastViolationAt;
+  String _lastViolationType = '';
 
   @override
   void initState() {
@@ -72,13 +85,16 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
       authToken: widget.authToken,
       cookieHeader: widget.cookieHeader,
     );
+    _refreshSilencePermission();
     _initSession();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _proctorEventSubscription?.cancel();
     _countdownTimer?.cancel();
+    _exitStrictExamMode();
     final cam = _cameraController;
     if (cam != null) {
       if (cam.value.isStreamingImages) {
@@ -90,15 +106,152 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     super.dispose();
   }
 
+  Future<void> _refreshSilencePermission() async {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final dndOk = await _proctorControlChannel
+                .invokeMethod<bool>('isDndAccessEnabled') ??
+            false;
+        if (mounted) {
+          setState(() => _dndAccessGranted = dndOk);
+        }
+      } catch (_) {}
+    } else if (defaultTargetPlatform == TargetPlatform.iOS) {
+      try {
+        final guidedOn = await _proctorControlChannel
+                .invokeMethod<bool>('isGuidedAccessEnabled') ??
+            false;
+        if (mounted) {
+          setState(() {
+            _iosGuidedAccessOn = guidedOn;
+            if (guidedOn) _iosFocusConfirmed = true;
+          });
+        }
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _openDndSettings() async {
+    try {
+      await _proctorControlChannel.invokeMethod('openDndAccessSettings');
+    } catch (_) {}
+  }
+
+  Future<void> _enterStrictExamMode() async {
+    try {
+      await SystemChrome.setEnabledSystemUIMode(
+        SystemUiMode.immersiveSticky,
+        overlays: [],
+      );
+      await _proctorControlChannel.invokeMethod('enterExamLockdown');
+    } catch (_) {}
+  }
+
+  Future<void> _exitStrictExamMode() async {
+    try {
+      await SystemChrome.setEnabledSystemUIMode(
+        SystemUiMode.edgeToEdge,
+        overlays: SystemUiOverlay.values,
+      );
+      await _proctorControlChannel.invokeMethod('exitExamLockdown');
+    } catch (_) {}
+  }
+
+  void _startNativeProctorStream() {
+    _proctorEventSubscription?.cancel();
+    try {
+      _proctorEventSubscription =
+          _proctorEventChannel.receiveBroadcastStream().listen(
+        (dynamic event) {
+          if (!_quizStarted || _submitted || _submitting) return;
+          if (event is Map) {
+            final type = (event['type'] ?? '').toString();
+            switch (type) {
+              case 'split_screen':
+                _recordViolation(
+                  type: 'split_screen_detected',
+                  title: 'Split-Screen Detected',
+                  message:
+                      'Split-screen / multi-window mode is strictly prohibited during the exam.',
+                );
+                break;
+              case 'screenshot_attempt':
+                _recordViolation(
+                  type: 'screenshot_attempt',
+                  title: 'Screenshot / Screen Record Attempted',
+                  message:
+                      'Screenshots and screen recordings are prohibited and logged as a violation.',
+                );
+                break;
+              case 'notification_shade_or_overlay':
+                _recordViolation(
+                  type: 'notification_shade_pulled',
+                  title: 'Notification Bar / Overlay Opened',
+                  message:
+                      'Pulling down the notification bar, tapping a banner, or opening an overlay is prohibited.',
+                );
+                break;
+            }
+          }
+        },
+        onError: (_) {},
+      );
+    } catch (_) {}
+  }
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!_quizStarted || _submitted || _submitting) return;
+    _checkSplitScreenResize();
+  }
+
+  Future<void> _checkSplitScreenResize() async {
+    if (defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      final inSplit =
+          await _proctorControlChannel.invokeMethod<bool>('isInSplitScreen') ??
+              false;
+      if (inSplit && mounted && _quizStarted && !_submitted && !_submitting) {
+        _recordViolation(
+          type: 'split_screen_detected',
+          title: 'Split-Screen Detected',
+          message:
+              'Split-screen / multi-window mode was detected. Return to full screen immediately.',
+        );
+      }
+    } catch (_) {}
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshSilencePermission();
+      Future.delayed(
+        const Duration(milliseconds: 500),
+        _refreshSilencePermission,
+      );
+      if (_quizStarted && !_submitted && !_submitting) {
+        _enterStrictExamMode();
+      }
+      return;
+    }
+
     if (!_quizStarted || _submitted || _submitting) return;
+
     if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
       _recordViolation(
-        type: 'app_background_or_switch',
-        message: 'Switched apps, minimized screen, or lost focus',
+        type: 'app_switched_or_minimized',
+        title: 'App Switched / Minimized',
+        message: 'You switched to another app or minimized the exam screen.',
+      );
+    } else if (state == AppLifecycleState.inactive) {
+      _recordViolation(
+        type: 'notification_shade_pulled',
+        title: 'Notification Bar / Focus Lost',
+        message:
+            'You pulled down the notification bar, tapped a banner, or interacted outside the exam window.',
       );
     }
   }
@@ -274,19 +427,25 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
           case ProctorIssue.noFace:
             await _recordViolation(
               type: 'no_face_detected',
-              message: 'No face detected in camera frame',
+              title: 'No Face Detected',
+              message:
+                  'Your face is not visible in the camera frame. Stay centered in front of the camera.',
             );
             break;
           case ProctorIssue.multipleFaces:
             await _recordViolation(
               type: 'multiple_faces_detected',
-              message: 'Multiple faces detected in camera frame',
+              title: 'Multiple Faces Detected',
+              message:
+                  'More than one person was detected in the camera frame. Only the candidate is allowed.',
             );
             break;
           case ProctorIssue.lookingAway:
             await _recordViolation(
               type: 'looking_away',
-              message: 'Candidate looking away from screen',
+              title: 'Looking Away From Screen',
+              message:
+                  'You looked away from the exam screen. Keep your eyes focused on the test.',
             );
             break;
           case ProctorIssue.none:
@@ -301,6 +460,23 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   Future<void> _beginExam() async {
     final session = _session;
     if (session == null || session.questions.isEmpty || !_faceVerified) return;
+
+    await _refreshSilencePermission();
+    if (!mounted) return;
+    if (defaultTargetPlatform == TargetPlatform.android && !_dndAccessGranted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Please allow Step 1 (Auto-Silence Notifications) before starting the quiz.',
+          ),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
+    await _enterStrictExamMode();
+    _startNativeProctorStream();
 
     setState(() {
       _quizStarted = true;
@@ -334,7 +510,6 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
       return null;
     }
     try {
-      // Stop image stream temporarily if needed before takePicture on some devices
       final wasStreaming = controller.value.isStreamingImages;
       if (wasStreaming) {
         await controller.stopImageStream().catchError((_) {});
@@ -355,22 +530,26 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
 
   Future<void> _recordViolation({
     required String type,
+    required String title,
     required String message,
   }) async {
     if (_submitted || _submitting || _session == null) return;
 
     final now = DateTime.now();
     if (_lastViolationAt != null &&
+        _lastViolationType == type &&
         now.difference(_lastViolationAt!).inMilliseconds < 2500) {
       return;
     }
     _lastViolationAt = now;
+    _lastViolationType = type;
 
     final snapshot = await _captureSnapshotBase64();
     final nextCount = _violationCount + 1;
 
     _violations.add({
       'type': type,
+      'title': title,
       'message': message,
       'timestamp': now.toIso8601String(),
       if (snapshot != null) 'snapshot_base64': snapshot,
@@ -392,14 +571,25 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
         context: context,
         barrierDismissible: false,
         builder: (ctx) => AlertDialog(
-          title: const Text('Violation Detected'),
+          icon: const Icon(Icons.warning_amber_rounded,
+              color: Colors.red, size: 36),
+          title: Text(
+            title,
+            style: const TextStyle(
+              color: Colors.red,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           content: Text(
             '$message\n\nStrike $nextCount / ${_session!.maxViolations}. '
             'Reaching ${_session!.maxViolations} violations will auto-submit your quiz.',
           ),
           actions: [
             FilledButton(
-              onPressed: () => Navigator.pop(ctx),
+              onPressed: () {
+                Navigator.pop(ctx);
+                _enterStrictExamMode();
+              },
               child: const Text('Acknowledge & Continue'),
             ),
           ],
@@ -415,7 +605,9 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     if (_submitted || _submitting || _session == null) return;
 
     setState(() => _submitting = true);
+    _proctorEventSubscription?.cancel();
     _countdownTimer?.cancel();
+    await _exitStrictExamMode();
     if (_cameraController?.value.isStreamingImages == true) {
       await _cameraController!.stopImageStream().catchError((_) {});
     }
@@ -532,7 +724,8 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
         if (!didPop) {
           _recordViolation(
             type: 'back_navigation_attempt',
-            message: 'Attempted to leave active exam screen',
+            title: 'Back Navigation Blocked',
+            message: 'Attempted to leave the active exam screen.',
           );
         }
       },
@@ -540,10 +733,99 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     );
   }
 
+  Widget _buildStepCard({
+    required int stepNumber,
+    required String title,
+    required String subtitle,
+    required bool isDone,
+    required String buttonLabel,
+    required VoidCallback? onPressed,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: isDone ? Colors.green.shade50 : Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isDone ? Colors.green.shade300 : Colors.grey.shade300,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAvatar(
+            radius: 14,
+            backgroundColor: isDone ? Colors.green : const Color(0xFF3F51B5),
+            child: isDone
+                ? const Icon(Icons.check, size: 16, color: Colors.white)
+                : Text(
+                    '$stepNumber',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                    ),
+                  ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13.5,
+                    color: isDone ? Colors.green.shade900 : Colors.black87,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  subtitle,
+                  style: const TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+                if (!isDone) ...[
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 35,
+                    child: OutlinedButton(
+                      onPressed: onPressed,
+                      child: Text(
+                        buttonLabel,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildLockdownLobby(QuizSessionPayload session) {
     final mins = (session.durationSeconds / 60).ceil();
+    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    final silenceReady = isAndroid
+        ? _dndAccessGranted
+        : (_iosFocusConfirmed || _iosGuidedAccessOn);
+    final canStart = _faceVerified && !_isVerifyingFace && silenceReady;
+
     return Scaffold(
-      appBar: AppBar(title: Text(session.title)),
+      appBar: AppBar(
+        title: Text(session.title),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: 'Re-check Status',
+            onPressed: _refreshSilencePermission,
+          ),
+        ],
+      ),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(20),
         child: Card(
@@ -588,16 +870,18 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text(
-                        'LOCKDOWN RULES — READ CAREFULLY',
+                        'EXAM SECURITY RULES',
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 12,
                         ),
                       ),
                       const SizedBox(height: 6),
-                      const Text('• Camera monitoring is active during the quiz.'),
                       const Text(
-                        '• Switching apps or minimizing triggers a violation.',
+                        '• True full-screen mode starts when you press Start Quiz; all notifications are silenced until you submit and restored automatically afterward.',
+                      ),
+                      const Text(
+                        '• Screenshots, split-screen, app switching, or pulling the top bar logs a violation.',
                       ),
                       Text(
                         '• Reaching ${session.maxViolations} violations auto-submits immediately.',
@@ -606,47 +890,74 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                   ),
                 ),
                 const SizedBox(height: 16),
-                if (_cameraReady && _cameraController != null)
+                const Text(
+                  'PREPARE YOUR DEVICE (2 STEPS):',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12.5,
+                    color: Color(0xFF334155),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (isAndroid)
+                  _buildStepCard(
+                    stepNumber: 1,
+                    title: _dndAccessGranted
+                        ? 'Auto-Silence Notifications Ready'
+                        : 'Enable Auto-Silence During Exam',
+                    subtitle: _dndAccessGranted
+                        ? 'Notifications will automatically turn OFF when Start Quiz is pressed and return to normal after submission.'
+                        : 'Tap below → select "mobile_application" → allow Do Not Disturb so the app can silence notifications during the quiz and restore them afterward.',
+                    isDone: _dndAccessGranted,
+                    buttonLabel: 'Enable Auto-Silence Permission',
+                    onPressed: _openDndSettings,
+                  )
+                else
+                  _buildStepCard(
+                    stepNumber: 1,
+                    title: (_iosFocusConfirmed || _iosGuidedAccessOn)
+                        ? 'iPhone Notifications Silenced'
+                        : 'Silence iPhone Notifications Before Starting',
+                    subtitle: _iosGuidedAccessOn
+                        ? 'Guided Access is active—all banners and app switching are locked until exam completion.'
+                        : 'Turn on Do Not Disturb / Focus from Control Center (or triple-click side button for Guided Access) so WhatsApp banners cannot appear.',
+                    isDone: _iosFocusConfirmed || _iosGuidedAccessOn,
+                    buttonLabel: 'I Have Silenced Notifications',
+                    onPressed: () => setState(() => _iosFocusConfirmed = true),
+                  ),
+                _buildStepCard(
+                  stepNumber: 2,
+                  title: _faceVerified
+                      ? 'Face & Camera Verified'
+                      : 'Verify Face & Enable Camera',
+                  subtitle: _faceStatusMessage ??
+                      'Look straight at the front camera in good lighting.',
+                  isDone: _faceVerified,
+                  buttonLabel: _isVerifyingFace
+                      ? 'Checking Face...'
+                      : 'Verify Face & Camera',
+                  onPressed:
+                      _isVerifyingFace ? null : _verifyFaceAndEnableCamera,
+                ),
+                if (_cameraReady && _cameraController != null) ...[
+                  const SizedBox(height: 6),
                   SizedBox(
-                    height: 160,
+                    height: 150,
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(10),
                       child: CameraPreview(_cameraController!),
                     ),
                   ),
-                if (_faceStatusMessage != null)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 10),
-                    child: Text(
-                      _faceVerified
-                          ? '✓ $_faceStatusMessage'
-                          : _faceStatusMessage!,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: _faceVerified ? Colors.green : Colors.orange.shade800,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 16),
-                OutlinedButton.icon(
-                  onPressed: _isVerifyingFace ? null : _verifyFaceAndEnableCamera,
-                  icon: const Icon(Icons.videocam),
-                  label: Text(
-                    _isVerifyingFace
-                        ? 'Checking Face...'
-                        : (_faceVerified
-                            ? 'Re-verify Camera'
-                            : 'Verify Face & Enable Camera'),
-                  ),
-                ),
-                const SizedBox(height: 10),
+                ],
+                const SizedBox(height: 14),
                 FilledButton.icon(
-                  onPressed: (_faceVerified && !_isVerifyingFace)
-                      ? _beginExam
-                      : null,
+                  onPressed: canStart ? _beginExam : null,
                   icon: const Icon(Icons.play_arrow),
-                  label: const Text('Start Quiz'),
+                  label: Text(
+                    canStart
+                        ? 'Start Quiz (Full-Screen & Silence ON)'
+                        : 'Complete Both Steps Above to Start Quiz',
+                  ),
                 ),
               ],
             ),
@@ -661,222 +972,251 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     final currentSelection = _selectedAnswers[question.id];
     final isMarked = _markedForReviewIds.contains(question.id);
 
-    return Scaffold(
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+    return MediaQuery.removePadding(
+      context: context,
+      removeTop: true,
+      removeBottom: true,
+      child: Scaffold(
+        body: Column(
           children: [
-            Text(session.title, style: const TextStyle(fontSize: 15)),
-            Text(
-              '${_selectedAnswers.length} / ${session.questions.length} Answered • Strikes: $_violationCount/${session.maxViolations}',
-              style: const TextStyle(fontSize: 11),
-            ),
-          ],
-        ),
-        actions: [
-          Container(
-            margin: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: _remainingSeconds <= 60 ? Colors.red : Colors.white24,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            child: Text(
-              _formattedTimer,
-              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
-            ),
-          ),
-        ],
-      ),
-      body: Column(
-        children: [
-          SizedBox(
-            height: 54,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              itemCount: session.questions.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (ctx, idx) {
-                final q = session.questions[idx];
-                return InkWell(
-                  onTap: () {
-                    setState(() {
-                      _currentIndex = idx;
-                      _visitedQuestionIds.add(q.id);
-                    });
-                  },
-                  child: CircleAvatar(
-                    radius: 17,
-                    backgroundColor: _pillColor(q, idx),
-                    child: Text(
-                      '${idx + 1}',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
-          ),
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 14),
-            child: Wrap(
-              spacing: 12,
-              children: [
-                _LegendDot(color: Colors.green, label: 'Answered'),
-                _LegendDot(color: Colors.orange, label: 'Review'),
-                _LegendDot(color: Colors.red, label: 'Visited'),
-                _LegendDot(color: Colors.grey, label: 'Unvisited'),
-              ],
-            ),
-          ),
-          const Divider(),
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+              color: const Color(0xFF3F51B5),
+              child: Row(
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        'Question ${_currentIndex + 1} (${question.marks} mark${question.marks == 1 ? '' : 's'})',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          color: Colors.black54,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          session.title,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
                         ),
-                      ),
-                      TextButton.icon(
-                        onPressed: () {
-                          setState(() {
-                            if (isMarked) {
-                              _markedForReviewIds.remove(question.id);
-                            } else {
-                              _markedForReviewIds.add(question.id);
-                            }
-                          });
-                        },
-                        icon: Icon(
-                          isMarked ? Icons.bookmark : Icons.bookmark_border,
+                        const SizedBox(height: 2),
+                        Text(
+                          '${_selectedAnswers.length} / ${session.questions.length} Answered • Strikes: $_violationCount/${session.maxViolations}',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: Colors.white70,
+                          ),
                         ),
-                        label: Text(isMarked ? 'Marked' : 'Mark for Review'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    question.text,
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  ...question.options.map((opt) {
-                    final selected = currentSelection == opt.id;
-                    return Card(
-                      color: selected ? const Color(0xFFE8EAF6) : null,
-                      margin: const EdgeInsets.only(bottom: 10),
-                      child: RadioListTile<String>(
-                        value: opt.id,
-                        groupValue: currentSelection,
-                        title: Text(opt.text),
-                        onChanged: (val) {
-                          if (val == null) return;
-                          setState(() {
-                            _selectedAnswers[question.id] = val;
-                          });
-                        },
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color:
+                          _remainingSeconds <= 60 ? Colors.red : Colors.white24,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      _formattedTimer,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                        color: Colors.white,
                       ),
-                    );
-                  }),
+                    ),
+                  ),
                 ],
               ),
             ),
-          ),
-          Container(
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.06),
-                  blurRadius: 6,
-                  offset: const Offset(0, -2),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                OutlinedButton(
-                  onPressed: _currentIndex > 0
-                      ? () {
-                          final prev = _currentIndex - 1;
-                          setState(() {
-                            _currentIndex = prev;
-                            _visitedQuestionIds.add(session.questions[prev].id);
-                          });
-                        }
-                      : null,
-                  child: const Text('Previous'),
-                ),
-                const SizedBox(width: 8),
-                if (_currentIndex < session.questions.length - 1)
-                  FilledButton(
-                    onPressed: () {
-                      final next = _currentIndex + 1;
+            SizedBox(
+              height: 54,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                itemCount: session.questions.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (ctx, idx) {
+                  final q = session.questions[idx];
+                  return InkWell(
+                    onTap: () {
                       setState(() {
-                        _currentIndex = next;
-                        _visitedQuestionIds.add(session.questions[next].id);
+                        _currentIndex = idx;
+                        _visitedQuestionIds.add(q.id);
                       });
                     },
-                    child: const Text('Next'),
-                  )
-                else
-                  FilledButton(
-                    onPressed: _submitting
-                        ? null
-                        : () => _submitAttempt(
-                            autoSubmitted: false,
-                            reason: 'user_manual',
-                          ),
-                    child: _submitting
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: Colors.white,
-                            ),
-                          )
-                        : const Text('Submit Quiz'),
-                  ),
-                const Spacer(),
-                if (_cameraReady && _cameraController != null)
-                  SizedBox(
-                    width: 64,
-                    height: 48,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: CameraPreview(_cameraController!),
+                    child: CircleAvatar(
+                      radius: 17,
+                      backgroundColor: _pillColor(q, idx),
+                      child: Text(
+                        '${idx + 1}',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 12,
+                        ),
+                      ),
                     ),
-                  )
-                else
-                  const Chip(
-                    avatar: Icon(Icons.shield, size: 16),
-                    label: Text('PROCTOR', style: TextStyle(fontSize: 11)),
-                  ),
-              ],
+                  );
+                },
+              ),
             ),
-          ),
-        ],
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14),
+              child: Wrap(
+                spacing: 12,
+                children: [
+                  _LegendDot(color: Colors.green, label: 'Answered'),
+                  _LegendDot(color: Colors.orange, label: 'Review'),
+                  _LegendDot(color: Colors.red, label: 'Visited'),
+                  _LegendDot(color: Colors.grey, label: 'Unvisited'),
+                ],
+              ),
+            ),
+            const Divider(),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Question ${_currentIndex + 1} (${question.marks} mark${question.marks == 1 ? '' : 's'})',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Colors.black54,
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: () {
+                            setState(() {
+                              if (isMarked) {
+                                _markedForReviewIds.remove(question.id);
+                              } else {
+                                _markedForReviewIds.add(question.id);
+                              }
+                            });
+                          },
+                          icon: Icon(
+                            isMarked ? Icons.bookmark : Icons.bookmark_border,
+                          ),
+                          label: Text(isMarked ? 'Marked' : 'Mark for Review'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      question.text,
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    ...question.options.map((opt) {
+                      final selected = currentSelection == opt.id;
+                      return Card(
+                        color: selected ? const Color(0xFFE8EAF6) : null,
+                        margin: const EdgeInsets.only(bottom: 10),
+                        child: RadioListTile<String>(
+                          value: opt.id,
+                          groupValue: currentSelection,
+                          title: Text(opt.text),
+                          onChanged: (val) {
+                            if (val == null) return;
+                            setState(() {
+                              _selectedAnswers[question.id] = val;
+                            });
+                          },
+                        ),
+                      );
+                    }),
+                  ],
+                ),
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.06),
+                    blurRadius: 6,
+                    offset: const Offset(0, -2),
+                  ),
+                ],
+              ),
+              child: Row(
+                children: [
+                  OutlinedButton(
+                    onPressed: _currentIndex > 0
+                        ? () {
+                            final prev = _currentIndex - 1;
+                            setState(() {
+                              _currentIndex = prev;
+                              _visitedQuestionIds
+                                  .add(session.questions[prev].id);
+                            });
+                          }
+                        : null,
+                    child: const Text('Previous'),
+                  ),
+                  const SizedBox(width: 8),
+                  if (_currentIndex < session.questions.length - 1)
+                    FilledButton(
+                      onPressed: () {
+                        final next = _currentIndex + 1;
+                        setState(() {
+                          _currentIndex = next;
+                          _visitedQuestionIds.add(session.questions[next].id);
+                        });
+                      },
+                      child: const Text('Next'),
+                    )
+                  else
+                    FilledButton(
+                      onPressed: _submitting
+                          ? null
+                          : () => _submitAttempt(
+                                autoSubmitted: false,
+                                reason: 'user_manual',
+                              ),
+                      child: _submitting
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : const Text('Submit Quiz'),
+                    ),
+                  const Spacer(),
+                  if (_cameraReady && _cameraController != null)
+                    SizedBox(
+                      width: 64,
+                      height: 48,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: CameraPreview(_cameraController!),
+                      ),
+                    )
+                  else
+                    const Chip(
+                      avatar: Icon(Icons.shield, size: 16),
+                      label: Text('PROCTOR', style: TextStyle(fontSize: 11)),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
