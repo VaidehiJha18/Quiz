@@ -2,12 +2,74 @@ import axios from 'axios';
 
 // const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000/';
 
-const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
+// const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
+const API_BASE_URL = process.env.REACT_APP_API_URL || 'https://quiz-backend-ce4h.onrender.com';
+
+const DEVICE_ID_STORAGE_KEY = 'single_device_id';
+const SESSION_TOKEN_STORAGE_KEY = 'single_device_session_token';
+
+function getWebDeviceIdForHeaders() {
+  if (typeof window === 'undefined' || !window.localStorage) return '';
+  let deviceId = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+  if (!deviceId) {
+    const randomPart =
+      window.crypto && typeof window.crypto.randomUUID === 'function'
+        ? window.crypto.randomUUID().replace(/-/g, '')
+        : `${Date.now().toString(16)}_${Math.random().toString(16).slice(2)}`;
+    deviceId = `web_${randomPart}`;
+    window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId);
+  }
+  return deviceId;
+}
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true,
 });
+
+api.interceptors.request.use((config) => {
+  const nextHeaders = { ...(config.headers || {}) };
+  const deviceId = getWebDeviceIdForHeaders();
+  if (deviceId && !nextHeaders['X-Device-Id']) {
+    nextHeaders['X-Device-Id'] = deviceId;
+  }
+  const sessionToken =
+    typeof window !== 'undefined' && window.localStorage
+      ? window.localStorage.getItem(SESSION_TOKEN_STORAGE_KEY)
+      : '';
+  if (sessionToken && !nextHeaders['X-Session-Token']) {
+    nextHeaders['X-Session-Token'] = sessionToken;
+  }
+  config.headers = nextHeaders;
+  return config;
+});
+
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const status = error?.response?.status;
+    const reqUrl = error?.config?.url || '';
+    const isAuthEndpoint =
+      reqUrl.includes('/auth/login') || reqUrl.includes('/auth/signup');
+
+    if (status === 401 && !isAuthEndpoint && typeof window !== 'undefined') {
+      const savedDeviceId = window.localStorage?.getItem(DEVICE_ID_STORAGE_KEY);
+      window.localStorage?.removeItem(SESSION_TOKEN_STORAGE_KEY);
+      window.localStorage?.removeItem('userRole');
+      window.localStorage?.removeItem('token');
+      window.localStorage?.removeItem('user');
+      window.sessionStorage?.removeItem(SESSION_TOKEN_STORAGE_KEY);
+      window.sessionStorage?.removeItem('user');
+      if (savedDeviceId) {
+        window.localStorage?.setItem(DEVICE_ID_STORAGE_KEY, savedDeviceId);
+      }
+      if (window.location.pathname !== '/login') {
+        window.location.replace('/login');
+      }
+    }
+    return Promise.reject(error);
+  }
+);
 
 // Auth endpoints
 export const loginUser = (data) => api.post('/auth/login', data);
@@ -15,8 +77,20 @@ export const registerUser = (data) => api.post('/auth/signup', data);
 
 // Quiz endpoints
 export const fetchQuizzes = () => api.get('/prof/quizzes');
-export const fetchQuizById = (id) => api.get(`/quizzes/${id}`);
-export const submitQuiz = (id, data) => api.post(`/quizzes/${id}/submit`, data);
+export const fetchQuizById = (id, config = {}) =>
+  api.get(`/student/take-quiz/${id}`, {
+    ...config,
+    headers: { ...(config?.headers || {}) },
+  });
+export const submitQuiz = (id, data, config = {}) =>
+  api.post(
+    '/student/submit-quiz',
+    { quizId: id, token: id, ...data },
+    {
+      ...config,
+      headers: { ...(config?.headers || {}) },
+    }
+  );
 
 // Professor endpoints
 export const fetchQuestions = () => api.get('/prof/questions');
@@ -86,13 +160,21 @@ export const fetchStudentProfile = () => api.get('/auth/profile');
 export const fetchStudentDashboard = () => api.get('/student/dashboard');
 
 // 15. Submit Quiz Answers
-export const submitStudentQuiz = (data) => api.post(`/student/submit-quiz`, data);
+export const submitStudentQuiz = (data, config = {}) =>
+  api.post(`/student/submit-quiz`, data, {
+    ...config,
+    headers: { ...(config?.headers || {}) },
+  });
 
 // 16. Fetch Student Results (History)
 export const fetchStudentResults = () => api.get('/student/results');
 
 // 17. Fetch Quiz Questions for Taking Quiz
-export const fetchQuizQuestions = (token) => api.get(`/student/take-quiz/${token}`);
+export const fetchQuizQuestions = (token, config = {}) =>
+  api.get(`/student/take-quiz/${token}`, {
+    ...config,
+    headers: { ...(config?.headers || {}) },
+  });
 
 // By PRIYANKA: Admin APIs
 export const getAdminStats = async () => {

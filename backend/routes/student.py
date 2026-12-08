@@ -3,16 +3,30 @@ from flask import Blueprint, jsonify, session, request
 import pymysql
 from ..services import quiz_service
 from ..extensions import get_db_connection
+from .auth import verify_single_device_session
 
 student_bp = Blueprint('student', __name__, url_prefix='/student')
+
+
+def _enforce_single_device():
+    student_id = session.get('id')
+    if not student_id:
+        return None, (jsonify({"message": "Unauthorized. Please log in."}), 401)
+
+    ok, reason = verify_single_device_session(student_id, enforce_for_students_only=True)
+    if not ok:
+        session.clear()
+        return None, (jsonify({"message": reason, "code": "SESSION_REPLACED"}), 401)
+
+    return student_id, None
 
 
 # --- 1. Get Student Profile & Active Quizzes ---
 @student_bp.route('/dashboard', methods=['GET'])
 def student_dashboard():
-    student_id = session.get('id')
-    if not student_id:
-        return jsonify({"message": "Unauthorized. Please log in."}), 401
+    student_id, err_resp = _enforce_single_device()
+    if err_resp:
+        return err_resp
 
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
@@ -110,6 +124,10 @@ def student_dashboard():
 # --- 2. Take Quiz (Questions, Options & Restored Draft Answers) ---
 @student_bp.route('/take-quiz/<token>', methods=['GET'])
 def take_quiz_student_view(token):
+    _, err_resp = _enforce_single_device()
+    if err_resp:
+        return err_resp
+
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
     try:
@@ -234,15 +252,19 @@ def sync_student_answers():
 # --- 3. Submit Quiz Answers ---
 @student_bp.route('/submit-quiz', methods=['POST'])
 def submit_student_quiz_route():
+    student_id, err_resp = _enforce_single_device()
+    if err_resp:
+        return err_resp
+
     data = request.get_json() or {}
     token = data.get('token') or data.get('quizId')
     answers = data.get('answers')
-    student_id = session.get('id')
 
-    if not student_id or not token or answers is None:
+    if not token or answers is None:
         return jsonify({"message": "Invalid data"}), 400
 
     try:
+<<<<<<< HEAD
         result = quiz_service.submit_student_quiz(token, student_id, answers)
 
         # Clean up temporary sliding-window drafts after successful submission
@@ -262,6 +284,13 @@ def submit_student_quiz_route():
             cursor.close()
             conn.close()
 
+=======
+        result = quiz_service.submit_student_quiz(
+            token,
+            student_id,
+            answers,
+        )
+>>>>>>> feature-vaidehi
         return jsonify({"message": "Success", "result": result}), 200
     except Exception as e:
         print(f"Submission Error: {e}")
@@ -315,9 +344,9 @@ def record_violation():
 # --- 5. Student Quiz Attempt History ---
 @student_bp.route('/my-history', methods=['GET'])
 def get_student_history():
-    student_id = session.get('id')
-    if not student_id:
-        return jsonify({"message": "Unauthorized"}), 401
+    student_id, err_resp = _enforce_single_device()
+    if err_resp:
+        return err_resp
 
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
@@ -392,11 +421,11 @@ def get_attempt_result(attempt_id):
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
     try:
-        user_id = session.get('id')
-        role = (session.get('role') or '').lower()
+        user_id, err_resp = _enforce_single_device()
+        if err_resp:
+            return err_resp
 
-        if not user_id:
-            return jsonify({"message": "Unauthorized"}), 401
+        role = (session.get('role') or '').lower()
 
         cursor.execute(
             """

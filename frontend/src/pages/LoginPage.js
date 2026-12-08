@@ -2,6 +2,25 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { loginUser } from '../api/apiService'; // ✅ Import apiService
 
+const DEVICE_ID_STORAGE_KEY = 'single_device_id';
+const SESSION_TOKEN_STORAGE_KEY = 'single_device_session_token';
+
+function getOrCreateWebDeviceId() {
+    if (typeof window === 'undefined' || !window.localStorage) {
+        return `web_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    }
+    let deviceId = window.localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    if (!deviceId) {
+        const randomPart =
+            window.crypto && typeof window.crypto.randomUUID === 'function'
+                ? window.crypto.randomUUID().replace(/-/g, '')
+                : `${Date.now().toString(16)}_${Math.random().toString(16).slice(2)}`;
+        deviceId = `web_${randomPart}`;
+        window.localStorage.setItem(DEVICE_ID_STORAGE_KEY, deviceId);
+    }
+    return deviceId;
+}
+
 // --- Reusable Components (Keep these inside this file or import them) ---
 const FormInput = ({ label, type, name, value, onChange, placeholder, icon }) => (
     <div className="form-input-group">
@@ -28,13 +47,44 @@ export default function LoginPage() {
 
     const handleChange = (e) => setFormData({ ...formData, [e.target.name]: e.target.value });
 
+    const attemptLogin = async (forceLogin = false) => {
+        const deviceId = getOrCreateWebDeviceId();
+        return loginUser({
+            ...formData,
+            device_id: deviceId,
+            force_login: forceLogin,
+        });
+    };
+
     const handleSubmit = async (e) => {
         e.preventDefault();
         setIsLoading(true);
         setMessage(null);
         try {
             // ✅ Use apiService instead of fetch
-            const response = await loginUser(formData);
+            let response;
+            try {
+                response = await attemptLogin(false);
+            } catch (err) {
+                const status = err?.response?.status;
+                const data = err?.response?.data || {};
+                if (status === 409 && data.code === 'ACTIVE_SESSION_EXISTS') {
+                    const confirmMsg =
+                        data.message ||
+                        "This account is already logged in on another device. Only one active session is allowed at a time. Logging in here will log you out from the other device. Continue?";
+                    const userConfirmed = window.confirm(confirmMsg);
+                    if (!userConfirmed) {
+                        setMessage({
+                            type: 'error',
+                            text: "Login cancelled. Your existing session on the other device remains active.",
+                        });
+                        return;
+                    }
+                    response = await attemptLogin(true);
+                } else {
+                    throw err;
+                }
+            }
 
         //priyanka
         if (response.status === 200) {
@@ -50,6 +100,10 @@ export default function LoginPage() {
     console.log("LOGIN DEBUG:", { roleFound: userRole, rawData: data }); // Check your console!
 
     localStorage.setItem('userRole', userRole);
+    localStorage.setItem(DEVICE_ID_STORAGE_KEY, data.device_id || getOrCreateWebDeviceId());
+    if (data.session_token) {
+        localStorage.setItem(SESSION_TOKEN_STORAGE_KEY, data.session_token);
+    }
 
     // setTimeout(() => {
     //     if (userRole === 'professor') {

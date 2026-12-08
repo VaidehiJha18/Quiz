@@ -25,7 +25,7 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  Future<void> _handleLogin() async {
+  Future<void> _handleLogin({bool forceLogin = false}) async {
     final email = _emailController.text.trim();
     final password = _passwordController.text;
 
@@ -39,16 +39,68 @@ class _LoginScreenState extends State<LoginScreen> {
       _errorMessage = null;
     });
 
-    final result = await _authService.login(email, password);
+    final result = await _authService.login(
+      email,
+      password,
+      forceLogin: forceLogin,
+    );
 
     if (!mounted) return;
     setState(() => _isLoading = false);
+
+    if (result.requiresConfirmation && !forceLogin) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Already Logged In Elsewhere'),
+          content: Text(
+            result.message ??
+                'Only one active session is allowed at a time. Logging in here will log you out from the other device.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Continue & Log Out Other Device'),
+            ),
+          ],
+        ),
+      );
+
+      if (confirmed == true && mounted) {
+        await _handleLogin(forceLogin: true);
+      }
+      return;
+    }
 
     if (result.success) {
       final cookie =
           (result.cookieHeader != null && result.cookieHeader!.isNotEmpty)
               ? result.cookieHeader
               : await _authService.getSessionCookie();
+      final sessionToken =
+          (result.sessionToken != null && result.sessionToken!.isNotEmpty)
+              ? result.sessionToken
+              : await _authService.getSessionToken();
+      final deviceId =
+          (result.deviceId != null && result.deviceId!.isNotEmpty)
+              ? result.deviceId
+              : await _authService.getDeviceId();
+
+      final enrichedUserJson = <String, dynamic>{};
+      if (result.userJson != null) {
+        enrichedUserJson.addAll(result.userJson!);
+      }
+      if (sessionToken != null && sessionToken.isNotEmpty) {
+        enrichedUserJson['session_token'] = sessionToken;
+      }
+      if (deviceId != null && deviceId.isNotEmpty) {
+        enrichedUserJson['device_id'] = deviceId;
+      }
 
       if (!mounted) return;
       Navigator.pushReplacement(
@@ -59,7 +111,7 @@ class _LoginScreenState extends State<LoginScreen> {
             role: result.role ?? 'student',
             studentId: result.userId,
             cookieHeader: cookie,
-            userJson: result.userJson,
+            userJson: enrichedUserJson,
           ),
         ),
       );
@@ -155,7 +207,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     SizedBox(
                       height: 48,
                       child: ElevatedButton(
-                        onPressed: _isLoading ? null : _handleLogin,
+                        onPressed: _isLoading ? null : () => _handleLogin(),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: Colors.indigo,
                           foregroundColor: Colors.white,
