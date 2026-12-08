@@ -42,6 +42,7 @@ dependencies:
   camera: ^0.11.0+2
   file_picker: ^13.4.1
   google_mlkit_face_detection: ^1.0.3
+  shared_preferences: ^2.5.6
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../models/student_quiz_models.dart';
 import '../services/proctor_face_service.dart';
 import '../services/quiz_engine_service.dart';
+import '../services/quiz_sync_manager.dart';
 import 'student_result_screen.dart';
 
 typedef JsonMap = Map<String, dynamic>;
@@ -39,6 +40,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
       MethodChannel('exam_proctor/control');
 
   late final QuizEngineService _engineService;
+  late final QuizSyncManager _syncManager;
   final ProctorFaceService _proctorFaceService = ProctorFaceService();
   StreamSubscription<dynamic>? _proctorEventSubscription;
 
@@ -64,7 +66,6 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   DateTime _lastFrameCheckAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   int _currentIndex = 0;
-  final Map<String, String> _selectedAnswers = {};
   final Set<String> _visitedQuestionIds = {};
   final Set<String> _markedForReviewIds = {};
 
@@ -77,6 +78,10 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   DateTime? _lastViolationAt;
   String _lastViolationType = '';
 
+  void _onSyncStateChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
@@ -85,6 +90,12 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
       authToken: widget.authToken,
       cookieHeader: widget.cookieHeader,
     );
+    _syncManager = QuizSyncManager(
+      quizToken: widget.token,
+      authToken: widget.authToken,
+      cookieHeader: widget.cookieHeader,
+    );
+    _syncManager.addListener(_onSyncStateChanged);
     _refreshSilencePermission();
     _initSession();
   }
@@ -92,6 +103,8 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _syncManager.removeListener(_onSyncStateChanged);
+    _syncManager.dispose();
     _proctorEventSubscription?.cancel();
     _countdownTimer?.cancel();
     _exitStrictExamMode();
@@ -233,6 +246,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
       );
       if (_quizStarted && !_submitted && !_submitting) {
         _enterStrictExamMode();
+        _syncManager.flushWindow();
       }
       return;
     }
@@ -267,6 +281,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
         token: widget.token,
         studentId: widget.studentId,
       );
+      await _syncManager.initialize();
       if (!mounted) return;
       setState(() {
         _session = payload;
@@ -477,6 +492,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
 
     await _enterStrictExamMode();
     _startNativeProctorStream();
+    _syncManager.startBackgroundSync();
 
     setState(() {
       _quizStarted = true;
@@ -613,15 +629,20 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     }
 
     try {
+      // Flush any unsynced answers left in the sliding window first
+      await _syncManager.flushWindow();
+
       final result = await _engineService.submitQuizAttempt(
         token: _session!.token,
         studentId: widget.studentId,
-        answers: _selectedAnswers,
+        answers: _syncManager.answers,
         autoSubmitted: autoSubmitted,
         submissionReason: reason,
         durationSeconds: _elapsedSeconds,
         violations: _violations,
       );
+
+      await _syncManager.clearLocalDraft();
 
       if (!mounted) return;
       setState(() {
@@ -672,11 +693,35 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
 
   Color _pillColor(QuizQuestion q, int index) {
     if (_markedForReviewIds.contains(q.id)) return Colors.orange;
-    if (_selectedAnswers.containsKey(q.id)) return Colors.green.shade600;
+    if (_syncManager.answers.containsKey(q.id)) return Colors.green.shade600;
     if (_visitedQuestionIds.contains(q.id) || index == _currentIndex) {
       return Colors.red.shade400;
     }
     return Colors.grey.shade300;
+  }
+
+  /// Completely invisible while online; only appears if network drops.
+  Widget _buildSyncStatusPill() {
+    if (_syncManager.syncStatus != 'offline') {
+      return const SizedBox.shrink();
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(right: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: Colors.red.shade700,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        'Offline (${_syncManager.pendingCount})',
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 11,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    );
   }
 
   @override
@@ -969,7 +1014,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
 
   Widget _buildActiveExam(QuizSessionPayload session) {
     final question = session.questions[_currentIndex];
-    final currentSelection = _selectedAnswers[question.id];
+    final currentSelection = _syncManager.answers[question.id];
     final isMarked = _markedForReviewIds.contains(question.id);
 
     return MediaQuery.removePadding(
@@ -998,7 +1043,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '${_selectedAnswers.length} / ${session.questions.length} Answered • Strikes: $_violationCount/${session.maxViolations}',
+                          '${_syncManager.answers.length} / ${session.questions.length} Answered • Strikes: $_violationCount/${session.maxViolations}',
                           style: const TextStyle(
                             fontSize: 11.5,
                             color: Colors.white70,
@@ -1007,6 +1052,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                       ],
                     ),
                   ),
+                  _buildSyncStatusPill(),
                   Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
@@ -1128,9 +1174,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                           title: Text(opt.text),
                           onChanged: (val) {
                             if (val == null) return;
-                            setState(() {
-                              _selectedAnswers[question.id] = val;
-                            });
+                            _syncManager.selectAnswer(question.id, val);
                           },
                         ),
                       );

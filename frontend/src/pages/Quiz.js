@@ -1,10 +1,10 @@
-// export default Quiz;
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import * as tf from '@tensorflow/tfjs-core';
 import '@tensorflow/tfjs-backend-webgl';
 import * as faceLandmarksDetection from '@tensorflow-models/face-landmarks-detection';
+import useSlidingWindowSync from '../hooks/useSlidingWindowSync';
 import './Quiz.css';
 
 export default function Quiz() {
@@ -16,12 +16,22 @@ export default function Quiz() {
   const [quiz, setQuiz] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [currentIndex, setCurrentIndex] = useState(0);
-  const [answers, setAnswers] = useState({});
   const [visited, setVisited] = useState({});
   const [markedForReview, setMarkedForReview] = useState({});
   const [isQuizStarted, setIsQuizStarted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [timeLeft, setTimeLeft] = useState(600);
+
+  // Optimistic UI + Sliding Window Sync Hook
+  const {
+    answers,
+    selectAnswer,
+    hydrateFromServer,
+    flushWindow,
+    clearLocalDraft,
+    syncStatus,
+    pendingCount,
+  } = useSlidingWindowSync(activeQuizToken, isQuizStarted);
 
   // Proctoring State
   const [isCameraReady, setIsCameraReady] = useState(false);
@@ -38,7 +48,7 @@ export default function Quiz() {
   const startTimeRef = useRef(null);
   const viewDimsRef = useRef({ w: window.innerWidth, h: window.innerHeight });
 
-  // 1. Fetch Quiz Data
+  // 1. Fetch Quiz Data & Restore Synced Drafts
   useEffect(() => {
     const fetchQuiz = async () => {
       try {
@@ -46,6 +56,9 @@ export default function Quiz() {
         if (res.data) {
           setQuiz(res.data.quiz);
           setQuestions(res.data.questions || []);
+          if (res.data.saved_answers) {
+            hydrateFromServer(res.data.saved_answers);
+          }
           if (res.data.quiz?.time_limit) {
             setTimeLeft(res.data.quiz.time_limit * 60);
           }
@@ -55,7 +68,7 @@ export default function Quiz() {
       }
     };
     if (activeQuizToken) fetchQuiz();
-  }, [activeQuizToken]);
+  }, [activeQuizToken, hydrateFromServer]);
 
   // Track visited questions
   useEffect(() => {
@@ -64,7 +77,7 @@ export default function Quiz() {
     }
   }, [currentIndex, questions]);
 
-  // 2. Submit Handler (Declared first with useCallback to satisfy dependencies)
+  // 2. Submit Handler (Flush Sliding Window Before Final Submit)
   const handleQuizSubmit = useCallback(
     async (auto = false, reason = '') => {
       if (isSubmitting) return;
@@ -76,6 +89,9 @@ export default function Quiz() {
       }
 
       try {
+        // Ensure any remaining unsynced answers in the window are flushed first
+        await flushWindow();
+
         const endTime = new Date();
         const start = startTimeRef.current || new Date();
         const durationSeconds = Math.round((endTime - start) / 1000);
@@ -88,6 +104,7 @@ export default function Quiz() {
           duration_seconds: durationSeconds
         });
 
+        clearLocalDraft();
         alert(auto ? `Quiz auto-submitted: ${reason}` : 'Quiz submitted successfully!');
         navigate('/student/dashboard');
       } catch (err) {
@@ -96,7 +113,7 @@ export default function Quiz() {
         setIsSubmitting(false);
       }
     },
-    [isSubmitting, activeQuizToken, answers, navigate]
+    [isSubmitting, activeQuizToken, answers, navigate, flushWindow, clearLocalDraft]
   );
 
   // 3. Timer Loop
@@ -405,9 +422,25 @@ export default function Quiz() {
                 {answeredCount} / {questions.length} Questions Answered
               </p>
             </div>
-            <div className="quiz-timer-pill">
-              <span className="timer-dot">●</span>
-              {formatTimer(timeLeft)}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              {syncStatus === 'offline' && (
+                <span
+                  style={{
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    padding: '4px 10px',
+                    borderRadius: '999px',
+                    background: '#fee2e2',
+                    color: '#b91c1c',
+                  }}
+                >
+                  Offline ({pendingCount} saved locally)
+                </span>
+              )}
+              <div className="quiz-timer-pill">
+                <span className="timer-dot">●</span>
+                {formatTimer(timeLeft)}
+              </div>
             </div>
           </header>
 
@@ -479,7 +512,7 @@ export default function Quiz() {
                       </button>
                     </div>
 
-                    {/* Options (Purple Theme on Selection) */}
+                    {/* Options (Optimistic 0ms Update + Sliding Window Queue) */}
                     <div className="quiz-options-list">
                       {(currentQ.options || []).map((opt) => (
                         <label
@@ -491,7 +524,7 @@ export default function Quiz() {
                             name={`q_${currentQ.id}`}
                             value={opt.id}
                             checked={answers[currentQ.id] === opt.id}
-                            onChange={() => setAnswers({ ...answers, [currentQ.id]: opt.id })}
+                            onChange={() => selectAnswer(currentQ.id, opt.id)}
                           />
                           <span className="option-text">{opt.text}</span>
                         </label>
