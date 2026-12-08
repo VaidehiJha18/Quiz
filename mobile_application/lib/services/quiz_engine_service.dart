@@ -1,41 +1,59 @@
-
-
 //vaidehi
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../config/api_config.dart';
 import '../models/student_quiz_models.dart';
+import 'auth_service.dart';
+
+typedef HeaderMap = Map<String, String>;
 
 class QuizEngineService {
   final String? cookieHeader;
   final String? authToken;
+  final AuthService _authService = AuthService();
 
   QuizEngineService({this.cookieHeader, this.authToken});
 
-  Map<String, String> get _headers => {
-        'Content-Type': 'application/json',
-        if (cookieHeader != null && cookieHeader!.isNotEmpty)
-          'Cookie': cookieHeader!,
-        if (authToken != null && authToken!.isNotEmpty)
-          'Authorization': 'Bearer $authToken',
-      };
+  Future<HeaderMap> _headers() async {
+    return _authService.buildSingleDeviceHeaders(
+      cookieHeader: cookieHeader,
+      authToken: authToken,
+    );
+  }
+
+  String _extractErrorMessage(http.Response res, String fallbackPrefix) {
+    String detail = '$fallbackPrefix (${res.statusCode})';
+    try {
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map && decoded['message'] != null) {
+        final msg = decoded['message'].toString().trim();
+        if (msg.isNotEmpty) {
+          detail = '$msg (${res.statusCode})';
+        }
+      }
+    } catch (_) {}
+    return detail;
+  }
 
   Future<QuizSessionPayload> startQuizSession({
     required String token,
     String? studentId,
   }) async {
+    final headers = await _headers();
+
     final res = await http.get(
       Uri.parse('${ApiConfig.baseUrl}/student/take-quiz/$token'),
-      headers: _headers,
+      headers: headers,
     );
 
     if (res.statusCode != 200) {
-      String message = 'Unable to start quiz (${res.statusCode})';
-      try {
-        final err = jsonDecode(res.body);
-        if (err['message'] != null) message = err['message'].toString();
-      } catch (_) {}
+      final message = _extractErrorMessage(res, 'Unable to start quiz');
+      if (res.statusCode == 409 ||
+          res.statusCode == 403 ||
+          res.statusCode == 401) {
+        throw Exception(message);
+      }
       throw Exception(message);
     }
 
@@ -58,20 +76,24 @@ class QuizEngineService {
   }
 
   Future<JsonMap> submitQuizAttempt({
-  required String token,
-  String? studentId,
-  required Map<String, String> answers,
-  required bool autoSubmitted,
-  required String submissionReason,
-  required int durationSeconds,
-  List<JsonMap> violations = const [],
-}) async {
+    required String token,
+    String? studentId,
+    required Map<String, String> answers,
+    required bool autoSubmitted,
+    required String submissionReason,
+    required int durationSeconds,
+    List<JsonMap> violations = const [],
+  }) async {
+    final deviceId = await _authService.getDeviceId();
+    final headers = await _headers();
+
     final res = await http.post(
       Uri.parse('${ApiConfig.baseUrl}/student/submit-quiz'),
-      headers: _headers,
+      headers: headers,
       body: jsonEncode({
         'token': token,
         if (studentId != null && studentId.isNotEmpty) 'student_id': studentId,
+        'device_id': deviceId,
         'answers': answers,
         'auto_submitted': autoSubmitted,
         'submission_reason': submissionReason,
@@ -80,7 +102,7 @@ class QuizEngineService {
     );
 
     if (res.statusCode != 200 && res.statusCode != 201) {
-      throw Exception('Quiz submission failed (${res.statusCode})');
+      throw Exception(_extractErrorMessage(res, 'Quiz submission failed'));
     }
 
     return Map<String, dynamic>.from(jsonDecode(res.body));

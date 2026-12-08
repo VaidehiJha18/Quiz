@@ -26,9 +26,9 @@ class RoleDashboardScreen extends StatelessWidget {
   Future<void> _handleLogout(BuildContext context) async {
     await AuthService().logout();
     if (!context.mounted) return;
-    Navigator.pushReplacement(
-      context,
+    Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (route) => false,
     );
   }
 
@@ -39,7 +39,10 @@ class RoleDashboardScreen extends StatelessWidget {
     if (normalizedRole == 'student') {
       final resolvedStudentId = (studentId != null && studentId!.isNotEmpty)
           ? studentId!
-          : (userJson?['id'] ?? userJson?['user_id'] ?? userJson?['student_id'] ?? userName)
+          : (userJson?['id'] ??
+                  userJson?['user_id'] ??
+                  userJson?['student_id'] ??
+                  userName)
               .toString();
 
       final initialProfile = StudentProfile(
@@ -55,6 +58,7 @@ class RoleDashboardScreen extends StatelessWidget {
 
       return StudentPortalScreen(
         studentId: resolvedStudentId,
+        userName: userName,
         authToken: authToken,
         cookieHeader: cookieHeader,
         initialProfile: initialProfile,

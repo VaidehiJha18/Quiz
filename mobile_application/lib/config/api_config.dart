@@ -15,6 +15,7 @@ class ApiConfig {
   static const String takeQuizUrl = '$baseUrl/student/take-quiz';
   static const String submitQuizUrl = '$baseUrl/student/submit-quiz';
   static const String violationUrl = '$baseUrl/student/api/quiz/violation';
+  static const String startQuizUrl = '$baseUrl/student/start-quiz';
 
   // Professor endpoints (backend/routes/professor.py)
   static const String profAssignedMappingsUrl = '$baseUrl/prof/assigned-mappings';

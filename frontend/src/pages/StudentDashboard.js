@@ -1,13 +1,13 @@
-import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom'; 
+import React, { useState, useEffect, useCallback } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import StudentSidebar from '../components/layout/StudentSidebar';
 import StudentQuizCard from '../components/quiz/StudentQuizCard';
-import { fetchStudentProfile, fetchStudentDashboard, api } from '../api/apiService'; 
+import { fetchStudentProfile, fetchStudentDashboard, api } from '../api/apiService';
 
 const styles = `
 @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap');
 
-* {
+- {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
@@ -322,28 +322,46 @@ if (typeof document !== 'undefined') {
 }
 
 const StudentDashboard = () => {
+  const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState('available');
   const [historyFilter, setHistoryFilter] = useState('ALL'); // 'ALL' | 'COMPLETED' | 'MISSED'
   const [quizzes, setQuizzes] = useState([]);
   const [history, setHistory] = useState([]);
   const [loading, setLoading] = useState(true);
-  
+
   const [studentData, setStudentData] = useState({
-    name: 'Loading...', 
+    name: 'Loading...',
     id: '...'
   });
+
+  const handleSessionExpired = useCallback((err) => {
+    if (err?.response?.status === 401) {
+      localStorage.removeItem('session_token');
+      localStorage.removeItem('user');
+      sessionStorage.removeItem('session_token');
+      sessionStorage.removeItem('user');
+      alert(
+        err?.response?.data?.message ||
+          'You have been logged out because this account logged in on another device.'
+      );
+      navigate('/login', { replace: true });
+      return true;
+    }
+    return false;
+  }, [navigate]);
 
   useEffect(() => {
     const loadProfile = async () => {
       try {
-        const res = await fetchStudentProfile(); 
+        const res = await fetchStudentProfile();
         if (res.data) {
-          setStudentData({ 
-            ...res.data, 
+          setStudentData({
+            ...res.data,
             name: res.data.username || res.data.name || res.data.f_name || 'Student'
           });
         }
       } catch (err) {
+        if (handleSessionExpired(err)) return;
         console.error("Error loading profile:", err);
         setStudentData({ name: "Student", id: "N/A" });
       }
@@ -352,8 +370,9 @@ const StudentDashboard = () => {
     const loadQuizzes = async () => {
       try {
         const res = await fetchStudentDashboard();
-        setQuizzes(res.data || []); 
+        setQuizzes(res.data || []);
       } catch (err) {
+        if (handleSessionExpired(err)) return;
         console.error("Error loading quizzes:", err);
       } finally {
         setLoading(false);
@@ -365,6 +384,7 @@ const StudentDashboard = () => {
         const res = await api.get('/student/my-history');
         setHistory(Array.isArray(res.data) ? res.data : []);
       } catch (err) {
+        if (handleSessionExpired(err)) return;
         console.error("Error loading history:", err);
       }
     };
@@ -372,16 +392,20 @@ const StudentDashboard = () => {
     loadProfile();
     loadQuizzes();
     loadHistory();
-  }, []);
+  }, [handleSessionExpired]);
 
   const handleStartQuiz = (token) => {
-    window.open(`/take-quiz/${token}`, '_blank');
+    if (!token) {
+      alert("Quiz token is missing.");
+      return;
+    }
+    navigate(`/quiz/${token}`);
   };
 
   // Format ISO strings into clean local time range
   const formatTimeSlot = (startTime, endTime) => {
     if (!startTime || !endTime) return 'Flexible Window';
-    
+
     const start = new Date(startTime);
     const end = new Date(endTime);
 
@@ -422,8 +446,8 @@ const StudentDashboard = () => {
         return (
           <div className="quiz-cards-container">
             {quizzes.map((quiz) => (
-              <StudentQuizCard 
-                key={quiz.id} 
+              <StudentQuizCard
+                key={quiz.id}
                 quiz={{
                   id: quiz.id,
                   title: quiz.quiz_title,
@@ -432,9 +456,9 @@ const StudentDashboard = () => {
                   professor: quiz.teacher || 'Prof. Unknown',
                   dueDate: quiz.start_time ? new Date(quiz.start_time).toLocaleDateString() : 'Today',
                   status: quiz.computed_status || 'available',
-                  token: quiz.quiz_token 
-                }} 
-                onStartQuiz={() => handleStartQuiz(quiz.quiz_token)} 
+                  token: quiz.quiz_token
+                }}
+                onStartQuiz={() => handleStartQuiz(quiz.quiz_token)}
               />
             ))}
           </div>
@@ -446,24 +470,24 @@ const StudentDashboard = () => {
             {/* Header & Sub-Toggle Pills */}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '15px' }}>
               <h2 style={{ color: 'white', textShadow: '1px 1px 3px rgba(0,0,0,0.2)' }}>Quiz History</h2>
-              
+
               {/* Filter Switch */}
               <div className="history-toggle-container">
-                <button 
+                <button
                   type="button"
                   className={`history-toggle-btn ${historyFilter === 'ALL' ? 'active' : ''}`}
                   onClick={() => setHistoryFilter('ALL')}
                 >
                   All ({history.length})
                 </button>
-                <button 
+                <button
                   type="button"
                   className={`history-toggle-btn ${historyFilter === 'COMPLETED' ? 'active' : ''}`}
                   onClick={() => setHistoryFilter('COMPLETED')}
                 >
                   Completed ({completedCount})
                 </button>
-                <button 
+                <button
                   type="button"
                   className={`history-toggle-btn ${historyFilter === 'MISSED' ? 'active' : ''}`}
                   onClick={() => setHistoryFilter('MISSED')}
@@ -485,9 +509,9 @@ const StudentDashboard = () => {
                 const profName = h.teacher || h.professor || 'N/A';
 
                 return (
-                  <div 
-                    key={h.attempt_id ? `att-${h.attempt_id}` : `quiz-${h.quiz_id || index}-${index}`} 
-                    className="history-card" 
+                  <div
+                    key={h.attempt_id ? `att-${h.attempt_id}` : `quiz-${h.quiz_id || index}-${index}`}
+                    className="history-card"
                     style={{
                       borderLeft: isMissed ? '6px solid #e74c3c' : '6px solid #2ecc71'
                     }}
@@ -496,8 +520,8 @@ const StudentDashboard = () => {
                       <h3>{h.quiz_title}</h3>
                       <p><strong>Professor:</strong> {profName}</p>
                       <p style={{ fontSize: '0.85rem', color: '#718096' }}>
-                        {isMissed 
-                          ? `Expired Slot: ${h.submit_time ? new Date(h.submit_time).toLocaleString() : 'N/A'}` 
+                        {isMissed
+                          ? `Expired Slot: ${h.submit_time ? new Date(h.submit_time).toLocaleString() : 'N/A'}`
                           : `Submitted On: ${h.submit_time ? new Date(h.submit_time).toLocaleString() : 'N/A'}`}
                       </p>
                     </div>
@@ -550,7 +574,7 @@ const StudentDashboard = () => {
 
       case 'results': {
         const publishedResults = history.filter((h) => isItemPublished(h));
-        
+
         if (publishedResults.length === 0) {
           return (
             <div className="quiz-cards-container">
@@ -567,7 +591,7 @@ const StudentDashboard = () => {
             <h2 style={{ color: 'white', textShadow: '1px 1px 3px rgba(0,0,0,0.2)', marginBottom: '1rem' }}>
               My Published Results
             </h2>
-            
+
             {publishedResults.map((result, idx) => (
               <div key={result.attempt_id || `res-${idx}`} className="history-card" style={{ borderLeft: '6px solid #3498db' }}>
                 <div className="history-info">
@@ -577,11 +601,11 @@ const StudentDashboard = () => {
                     <strong>Submitted On:</strong> {result.submit_time ? new Date(result.submit_time).toLocaleString() : 'N/A'}
                   </p>
                 </div>
-                
+
                 <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '10px' }}>
-                  <div style={{ 
-                    background: '#f0f4f8', 
-                    padding: '10px 20px', 
+                  <div style={{
+                    background: '#f0f4f8',
+                    padding: '10px 20px',
                     borderRadius: '12px',
                     border: '1px solid #cbd5e1'
                   }}>
@@ -590,8 +614,8 @@ const StudentDashboard = () => {
                       {result.total_score} <span style={{ fontSize: '1rem', color: '#a0aec0' }}>/ {result.total_questions}</span>
                     </strong>
                   </div>
-                  
-                  <Link 
+
+                  <Link
                     to={`/result/${result.attempt_id}`}
                     className="btn-primary"
                     style={{ width: '100%' }}
@@ -613,7 +637,7 @@ const StudentDashboard = () => {
   return (
     <div className="student-dashboard-layout">
       <StudentSidebar activeTab={activeTab} onTabChange={setActiveTab} />
-      
+
       <div className="student-main-content">
         <div className="dashboard-top-bar">
           <div className="top-bar-content">
@@ -621,7 +645,7 @@ const StudentDashboard = () => {
               <h1>Student Quiz Portal</h1>
               <p className="page-subtitle">Take quizzes and track your performance</p>
             </div>
-            
+
             <div className="student-profile">
               <div className="profile-avatar">
                 {studentData.name ? studentData.name.charAt(0) : 'S'}
@@ -630,8 +654,8 @@ const StudentDashboard = () => {
                 <div className="profile-name">{studentData.name || studentData.username}</div>
                 <div className="profile-id">
                   ID: {
-                    studentData.enrollment_no 
-                      ? String(studentData.enrollment_no).slice(-4) 
+                    studentData.enrollment_no
+                      ? String(studentData.enrollment_no).slice(-4)
                       : (studentData.user_id || studentData.id || 'N/A')
                   }
                 </div>

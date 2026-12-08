@@ -1,5 +1,3 @@
-
-//vaidehi
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import Header from '../components/layout/Header';
@@ -11,10 +9,12 @@ import { fetchQuizById, submitQuiz } from '../api/apiService';
 import useAntiCheat from '../hooks/useAntiCheat';
 
 export default function QuizPage() {
-  const { quizId } = useParams();
+  const params = useParams();
+  const quizTokenOrId = params.quizId || params.token || '';
   const navigate = useNavigate();
 
   const [quiz, setQuiz] = useState(null);
+  const [loadError, setLoadError] = useState('');
   const [answers, setAnswers] = useState({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -23,23 +23,67 @@ export default function QuizPage() {
 
   const startTimeRef = useRef(null);
 
-  // Load quiz details
+  const handleForcedLogout = useCallback((message) => {
+    setSubmitted(true);
+    setIsQuizStarted(false);
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    localStorage.removeItem('session_token');
+    localStorage.removeItem('user');
+    sessionStorage.removeItem('session_token');
+    sessionStorage.removeItem('user');
+    alert(
+      message ||
+        'You have been logged out because this account logged in on another device.'
+    );
+    navigate('/login', { replace: true });
+  }, [navigate]);
+
   useEffect(() => {
     const loadQuiz = async () => {
+      setLoadError('');
+
       try {
-        const res = await fetchQuizById(quizId);
-        setQuiz(res.data);
+        const res = await fetchQuizById(quizTokenOrId);
+        const rawData = res?.data || {};
+        const quizMeta = rawData.quiz && typeof rawData.quiz === 'object'
+          ? rawData.quiz
+          : rawData;
+        const loadedQuestions = Array.isArray(rawData.questions)
+          ? rawData.questions
+          : Array.isArray(quizMeta.questions)
+          ? quizMeta.questions
+          : [];
+
+        setQuiz({
+          ...quizMeta,
+          title: quizMeta.title || quizMeta.quiz_title || 'Quiz',
+          time_limit: quizMeta.time_limit || quizMeta.duration || 10,
+          questions: loadedQuestions,
+        });
       } catch (err) {
-        console.error("Failed to load quiz:", err);
+        const status = err?.response?.status;
+        if (status === 401) {
+          handleForcedLogout(err?.response?.data?.message);
+          return;
+        }
+        const msg = err?.response?.data?.message || err?.message || 'Failed to load quiz.';
+        setLoadError(msg);
+        console.error('Failed to load quiz:', err);
       }
     };
-    if (quizId) loadQuiz();
-  }, [quizId]);
 
-  // Submit Handler
+    if (quizTokenOrId) {
+      loadQuiz();
+    } else {
+      setLoadError('Missing quiz token in URL.');
+    }
+  }, [quizTokenOrId, handleForcedLogout]);
+
   const handleSubmit = useCallback(async (autoSubmitted = false, reason = '') => {
     if (submitted || isSubmitting || !quiz) return;
-    if (!autoSubmitted && !window.confirm("Are you sure you want to submit?")) return;
+    if (!autoSubmitted && !window.confirm('Are you sure you want to submit?')) return;
 
     setIsSubmitting(true);
     setSubmitted(true);
@@ -54,7 +98,8 @@ export default function QuizPage() {
       const timeSpentSeconds = Math.floor((endTime - start) / 1000);
 
       const payload = {
-        quizId,
+        quizId: quizTokenOrId,
+        token: quizTokenOrId,
         answers,
         auto_submitted: autoSubmitted,
         violation_reason: reason,
@@ -63,42 +108,45 @@ export default function QuizPage() {
         duration_seconds: timeSpentSeconds,
       };
 
-      await submitQuiz(quizId, payload);
-      alert(autoSubmitted
-        ? `Quiz auto-submitted due to violations: ${reason}`
-        : "Quiz Submitted Successfully!"
+      await submitQuiz(quizTokenOrId, payload);
+
+      alert(
+        autoSubmitted
+          ? `Quiz auto-submitted due to violations: ${reason}`
+          : 'Quiz Submitted Successfully!'
       );
       navigate('/Student/Dashboard');
-
     } catch (err) {
-      console.error("Submission failed", err);
-      alert("Submission failed. Please try again.");
+      const status = err?.response?.status;
+      if (status === 401) {
+        handleForcedLogout(err?.response?.data?.message);
+        return;
+      }
+      console.error('Submission failed', err);
+      alert('Submission failed. Please try again.');
       setIsSubmitting(false);
       setSubmitted(false);
     }
-  }, [quiz, answers, isSubmitting, submitted, quizId, navigate]);
+  }, [quiz, answers, isSubmitting, submitted, quizTokenOrId, navigate, handleForcedLogout]);
 
-  // Submit on Strike 3
   const handleViolationUpdate = useCallback((reason, count, isFinalViolation) => {
     if (isFinalViolation === true) {
       handleSubmit(true, reason);
     }
   }, [handleSubmit]);
 
-  // Hook instance
   const {
     AntiCheatOverlays,
     calibrateSystem,
     calibrationError,
-    violationCount
+    violationCount,
   } = useAntiCheat(
     isQuizStarted,
     submitted,
     handleViolationUpdate,
-    quizId
+    quizTokenOrId
   );
 
-  // Start Calibration and Enter Fullscreen
   const handleStartExam = async () => {
     setIsCalibrating(true);
     const success = await calibrateSystem();
@@ -111,7 +159,7 @@ export default function QuizPage() {
       try {
         await el.requestFullscreen();
       } catch {
-        alert("Fullscreen is required. Please grant permission.");
+        alert('Fullscreen is required. Please grant permission.');
         return;
       }
     }
@@ -123,6 +171,20 @@ export default function QuizPage() {
   const handleSelect = (questionId, option) => {
     setAnswers((prev) => ({ ...prev, [questionId]: option }));
   };
+
+  if (loadError) {
+    return (
+      <>
+        <Header />
+        <main className="page-container">
+          <p style={{ textAlign: 'center', padding: '50px', color: '#d9534f', fontWeight: 'bold' }}>
+            {loadError}
+          </p>
+        </main>
+        <Footer />
+      </>
+    );
+  }
 
   if (!quiz) {
     return (
@@ -136,7 +198,6 @@ export default function QuizPage() {
     );
   }
 
-  // Pre-quiz Calibration Screen
   if (!isQuizStarted) {
     return (
       <>
@@ -145,7 +206,7 @@ export default function QuizPage() {
           <div style={{
             maxWidth: '520px', margin: '60px auto', textAlign: 'center',
             padding: '36px', borderRadius: '12px',
-            boxShadow: '0 4px 20px rgba(0,0,0,0.1)', background: '#fff'
+            boxShadow: '0 4px 20px rgba(0,0,0,0.1)', background: '#fff',
           }}>
             <h2 style={{ marginBottom: '12px' }}>{quiz.title}</h2>
             <p style={{ color: '#555', marginBottom: '8px' }}>
@@ -158,7 +219,7 @@ export default function QuizPage() {
             <div style={{
               background: '#fff8e1', border: '1px solid #f0c040',
               borderRadius: '8px', padding: '16px', marginBottom: '24px',
-              textAlign: 'left', fontSize: '13.5px', color: '#444'
+              textAlign: 'left', fontSize: '13.5px', color: '#444',
             }}>
               <strong>Strict Proctoring Enforced:</strong>
               <ul style={{ margin: '8px 0 0 16px', lineHeight: '1.8' }}>
@@ -178,7 +239,7 @@ export default function QuizPage() {
             )}
 
             <Button
-              label={isCalibrating ? "Verifying Face & Fullscreen..." : "Calibrate Camera & Start Quiz"}
+              label={isCalibrating ? 'Verifying Face & Fullscreen...' : 'Calibrate Camera & Start Quiz'}
               onClick={handleStartExam}
               disabled={isCalibrating}
               className="btn btn-primary"
@@ -197,7 +258,6 @@ export default function QuizPage() {
       <Header />
       <main className="page-container">
         <div style={{ maxWidth: '800px', margin: '0 auto', padding: '20px' }}>
-
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
             <div>
               <h2 style={{ margin: 0 }}>{quiz.title}</h2>
@@ -209,7 +269,7 @@ export default function QuizPage() {
                 fontSize: '12px',
                 fontWeight: 'bold',
                 backgroundColor: violationCount >= 2 ? '#ff4d4f' : '#faad14',
-                color: '#fff'
+                color: '#fff',
               }}>
                 Violations: {violationCount} / 3
               </span>
@@ -235,7 +295,7 @@ export default function QuizPage() {
 
           <div style={{ marginTop: '2rem', textAlign: 'center' }}>
             <Button
-              label={isSubmitting ? "Submitting..." : "Submit Quiz"}
+              label={isSubmitting ? 'Submitting...' : 'Submit Quiz'}
               onClick={() => handleSubmit(false)}
               disabled={isSubmitting}
               className="btn btn-primary"

@@ -68,6 +68,29 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
     _loadPortalData();
   }
 
+  bool _isSessionReplacedError(Object error) {
+    final text = error.toString().toLowerCase();
+    return text.contains('(401)') ||
+        text.contains('401') ||
+        text.contains('logged out because this account logged in on another device') ||
+        text.contains('session_replaced');
+  }
+
+  Future<void> _forceLogoutDueToOtherDevice({
+    String message =
+        'You have been logged out because your account logged in on another device.',
+  }) async {
+    await AuthService().clearLocalSession();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (route) => false,
+    );
+  }
+
   Future<void> _loadPortalData() async {
     setState(() {
       _loading = true;
@@ -93,6 +116,10 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
         _loading = false;
       });
     } catch (e) {
+      if (_isSessionReplacedError(e)) {
+        await _forceLogoutDueToOtherDevice();
+        return;
+      }
       if (!mounted) return;
       setState(() {
         _error = e.toString().replaceFirst('Exception: ', '');
@@ -108,9 +135,9 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
     }
     await AuthService().logout();
     if (!mounted) return;
-    Navigator.pushReplacement(
-      context,
+    Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (route) => false,
     );
   }
 
@@ -126,6 +153,7 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
       return;
     }
 
+    if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => TakeQuizScreen(

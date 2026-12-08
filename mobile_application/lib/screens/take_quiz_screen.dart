@@ -1,11 +1,15 @@
 //vaidehi
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/student_quiz_models.dart';
+import '../services/auth_service.dart';
 import '../services/proctor_face_service.dart';
 import '../services/quiz_engine_service.dart';
+import 'login_screen.dart';
 import 'student_result_screen.dart';
 
 typedef JsonMap = Map<String, dynamic>;
@@ -38,6 +42,8 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   bool _initializingSession = true;
   String? _sessionError;
   QuizSessionPayload? _session;
+
+  String _deviceId = '';
 
   bool _faceVerified = false;
   bool _isVerifyingFace = false;
@@ -103,6 +109,44 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     }
   }
 
+  Future<String> _getOrCreateDeviceId() async {
+    const key = 'student_device_id';
+    final prefs = await SharedPreferences.getInstance();
+    final existing = prefs.getString(key);
+    if (existing != null && existing.isNotEmpty) {
+      return existing;
+    }
+    final rng = Random.secure();
+    final generated =
+        '${DateTime.now().millisecondsSinceEpoch}-${rng.nextInt(1 << 32).toRadixString(16)}-${rng.nextInt(1 << 32).toRadixString(16)}';
+    await prefs.setString(key, generated);
+    return generated;
+  }
+
+  bool _isSessionReplacedError(Object error) {
+    final text = error.toString().toLowerCase();
+    return text.contains('(401)') ||
+        text.contains('401') ||
+        text.contains('logged out because this account logged in on another device') ||
+        text.contains('session_replaced');
+  }
+
+  Future<void> _forceLogoutDueToOtherDevice({
+    String message =
+        'You have been logged out because your account logged in on another device.',
+  }) async {
+    _countdownTimer?.cancel();
+    await AuthService().clearLocalSession();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (route) => false,
+    );
+  }
+
   Future<void> _initSession() async {
     setState(() {
       _initializingSession = true;
@@ -110,17 +154,23 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     });
 
     try {
+      final deviceId = await _getOrCreateDeviceId();
       final payload = await _engineService.startQuizSession(
         token: widget.token,
         studentId: widget.studentId,
       );
       if (!mounted) return;
       setState(() {
+        _deviceId = deviceId;
         _session = payload;
         _remainingSeconds = payload.durationSeconds;
         _initializingSession = false;
       });
     } catch (e) {
+      if (_isSessionReplacedError(e)) {
+        await _forceLogoutDueToOtherDevice();
+        return;
+      }
       if (!mounted) return;
       setState(() {
         _sessionError = e.toString().replaceFirst('Exception: ', '');
@@ -334,7 +384,6 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
       return null;
     }
     try {
-      // Stop image stream temporarily if needed before takePicture on some devices
       final wasStreaming = controller.value.isStreamingImages;
       if (wasStreaming) {
         await controller.stopImageStream().catchError((_) {});
@@ -373,6 +422,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
       'type': type,
       'message': message,
       'timestamp': now.toIso8601String(),
+      'device_id': _deviceId,
       if (snapshot != null) 'snapshot_base64': snapshot,
     });
 
@@ -464,6 +514,10 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
         Navigator.of(context).pop(true);
       }
     } catch (e) {
+      if (_isSessionReplacedError(e)) {
+        await _forceLogoutDueToOtherDevice();
+        return;
+      }
       if (!mounted) return;
       setState(() => _submitting = false);
       ScaffoldMessenger.of(context).showSnackBar(
