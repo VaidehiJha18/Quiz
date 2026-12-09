@@ -264,7 +264,6 @@ def submit_student_quiz_route():
         return jsonify({"message": "Invalid data"}), 400
 
     try:
-<<<<<<< HEAD
         result = quiz_service.submit_student_quiz(token, student_id, answers)
 
         # Clean up temporary sliding-window drafts after successful submission
@@ -284,13 +283,6 @@ def submit_student_quiz_route():
             cursor.close()
             conn.close()
 
-=======
-        result = quiz_service.submit_student_quiz(
-            token,
-            student_id,
-            answers,
-        )
->>>>>>> feature-vaidehi
         return jsonify({"message": "Success", "result": result}), 200
     except Exception as e:
         print(f"Submission Error: {e}")
