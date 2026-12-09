@@ -89,9 +89,8 @@ class AuthService {
     return headers;
   }
 
-  /// Sends email, password, and device_id to Flask /auth/login on Render.
-  /// If another session is active and [forceLogin] is false, returns
-  /// [requiresConfirmation] = true so the UI can ask before kicking out the other device.
+  /// Sends email, password, and device_id to Flask /auth/login.
+  /// Strict One Session Per User: returns 403 error message if active elsewhere.
   Future<LoginResult> login(
     String email,
     String password, {
@@ -110,23 +109,11 @@ class AuthService {
               'email': email.trim(),
               'password': password,
               'device_id': deviceId,
-              'force_login': forceLogin,
             }),
           )
           .timeout(const Duration(seconds: 60));
 
       final data = jsonDecode(response.body);
-
-      if (response.statusCode == 409 &&
-          data['code'] == 'ACTIVE_SESSION_EXISTS') {
-        return LoginResult(
-          success: false,
-          requiresConfirmation: true,
-          message: data['message']?.toString() ??
-              'You are already logged in on another device. Logging in here will log you out from the other device.',
-          deviceId: deviceId,
-        );
-      }
 
       if (response.statusCode == 200 && data['user'] != null) {
         final rawUser = data['user'];
@@ -138,7 +125,6 @@ class AuthService {
         final role = userMap['role'].toString();
         final sessionToken = data['session_token']?.toString() ?? '';
 
-        // Save user details and single-device session token securely
         await _storage.write(key: 'user_id', value: id);
         await _storage.write(key: 'user_name', value: name);
         await _storage.write(key: 'user_role', value: role);
@@ -147,7 +133,6 @@ class AuthService {
           await _storage.write(key: _sessionTokenKey, value: sessionToken);
         }
 
-        // Capture Flask session cookie so future API calls stay authenticated
         String? sessionCookie;
         final rawCookie = response.headers['set-cookie'];
         if (rawCookie != null && rawCookie.isNotEmpty) {
@@ -169,6 +154,7 @@ class AuthService {
         return LoginResult(
           success: false,
           message: data['message']?.toString() ?? 'Invalid email or password',
+          deviceId: deviceId,
         );
       }
     } on TimeoutException {
@@ -189,7 +175,7 @@ class AuthService {
     }
   }
 
-  /// Sends name, email, and password to Flask /auth/signup on Render.
+  /// Sends name, email, and password to Flask /auth/signup.
   Future<SignupResult> signup(
     String name,
     String email,
@@ -275,17 +261,20 @@ class AuthService {
     }
   }
 
-  /// Clears saved session on logout.
+  /// Clears active session on Flask and deletes local credentials on logout.
   Future<void> logout() async {
     try {
       final headers = await buildSingleDeviceHeaders();
-      await http.post(
-        Uri.parse(ApiConfig.logoutUrl),
-        headers: headers,
-      );
+      await http
+          .post(
+            Uri.parse(ApiConfig.logoutUrl),
+            headers: headers,
+          )
+          .timeout(const Duration(seconds: 8));
     } catch (_) {
       // Clear local storage even if offline
+    } finally {
+      await clearLocalSession();
     }
-    await clearLocalSession();
   }
 }
