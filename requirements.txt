@@ -41,3 +41,13 @@ flask-excel
 python-dotenv
 certifi
 python-docx
+
+# AI Question Generation & Document Parsing
+PyPDF2
+python-pptx
+google-genai
+tenacity
+
+# Semantic Question Deduplication
+sentence-transformers
+numpy
