@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { loginUser } from '../api/apiService'; // ✅ Import apiService
+import { loginUser } from '../api/apiService';
 
 const DEVICE_ID_STORAGE_KEY = 'single_device_id';
 const SESSION_TOKEN_STORAGE_KEY = 'single_device_session_token';
@@ -21,24 +21,21 @@ function getOrCreateWebDeviceId() {
     return deviceId;
 }
 
-// --- Reusable Components (Keep these inside this file or import them) ---
-const FormInput = ({ label, type, name, value, onChange, placeholder, icon }) => (
+const FormInput = ({ label, type, name, value, onChange, placeholder }) => (
     <div className="form-input-group">
         <label htmlFor={name}>{label}</label>
         <div className="form-input-icon">
-            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">{/* Icon paths */}</svg>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"></svg>
         </div>
         <input id={name} type={type} name={name} value={value} onChange={onChange} placeholder={placeholder} required />
     </div>
 );
-//priyanka
+
 const MessageDisplay = ({ message, type }) => {
     if (!message) return null;
-    // ✅ FIX: Added backticks (`) inside the curly braces
     return <div className={`message-display ${type}`}>{message}</div>;
 };
-//🍜🍜🍜
-// --- Main LoginPage Component ---
+
 export default function LoginPage() {
     const navigate = useNavigate();
     const [formData, setFormData] = useState({ email: "", password: "" });
@@ -47,91 +44,43 @@ export default function LoginPage() {
 
     const handleChange = (e) => setFormData({ ...formData, [e.target.name]: e.target.value });
 
-    const attemptLogin = async (forceLogin = false) => {
-        const deviceId = getOrCreateWebDeviceId();
-        return loginUser({
-            ...formData,
-            device_id: deviceId,
-            force_login: forceLogin,
-        });
-    };
-
     const handleSubmit = async (e) => {
         e.preventDefault();
         setIsLoading(true);
         setMessage(null);
         try {
-            // ✅ Use apiService instead of fetch
-            let response;
-            try {
-                response = await attemptLogin(false);
-            } catch (err) {
-                const status = err?.response?.status;
-                const data = err?.response?.data || {};
-                if (status === 409 && data.code === 'ACTIVE_SESSION_EXISTS') {
-                    const confirmMsg =
-                        data.message ||
-                        "This account is already logged in on another device. Only one active session is allowed at a time. Logging in here will log you out from the other device. Continue?";
-                    const userConfirmed = window.confirm(confirmMsg);
-                    if (!userConfirmed) {
-                        setMessage({
-                            type: 'error',
-                            text: "Login cancelled. Your existing session on the other device remains active.",
-                        });
-                        return;
-                    }
-                    response = await attemptLogin(true);
-                } else {
-                    throw err;
+            const deviceId = getOrCreateWebDeviceId();
+            const response = await loginUser({
+                ...formData,
+                device_id: deviceId,
+            });
+
+            if (response.status === 200) {
+                setMessage({ type: 'success', text: "Login successful! Redirecting..." });
+
+                const data = response.data;
+                const userRole = data.role || data.user?.role;
+
+                localStorage.setItem('userRole', userRole);
+                localStorage.setItem(DEVICE_ID_STORAGE_KEY, data.device_id || deviceId);
+                if (data.session_token) {
+                    localStorage.setItem(SESSION_TOKEN_STORAGE_KEY, data.session_token);
                 }
+
+                setTimeout(() => {
+                    if (userRole === 'professor') {
+                        navigate('/professor/dashboard');
+                    } else if (userRole === 'student') {
+                        navigate('/student/dashboard');
+                    } else if (userRole === 'admin') {
+                        navigate('/admin/dashboard');
+                    } else {
+                        setMessage({ type: 'error', text: "Login successful, but role unknown." });
+                    }
+                }, 1000);
+            } else {
+                setMessage({ type: 'error', text: response.data?.message || "Invalid credentials." });
             }
-
-        //priyanka
-        if (response.status === 200) {
-    setMessage({ type: 'success', text: "Login successful! Redirecting..." });
-    
-    const data = response.data;
-    
-    // ✅ ROBUST CHECK: Look for role in both possible locations
-    // 1. Check if it's directly in data (e.g., data.role)
-    // 2. Check if it's nested in a user object (e.g., data.user.role)
-    const userRole = data.role || data.user?.role;
-
-    console.log("LOGIN DEBUG:", { roleFound: userRole, rawData: data }); // Check your console!
-
-    localStorage.setItem('userRole', userRole);
-    localStorage.setItem(DEVICE_ID_STORAGE_KEY, data.device_id || getOrCreateWebDeviceId());
-    if (data.session_token) {
-        localStorage.setItem(SESSION_TOKEN_STORAGE_KEY, data.session_token);
-    }
-
-    // setTimeout(() => {
-    //     if (userRole === 'professor') {
-    //         navigate('/professor/dashboard');
-    //     } else if (userRole === 'student') {
-    //         navigate('/student/dashboard');
-    //     } else {
-    //         console.error("Role mismatch or undefined:", userRole);
-    //         // Optional: Show error to user instead of silent fail
-    //         setMessage({ type: 'error', text: "Login successful, but role unknown." });
-    //     }
-    // }, 1500);
-    setTimeout(() => {
-        if (userRole === 'professor') {
-            navigate('/professor/dashboard');
-        } else if (userRole === 'student') {
-            navigate('/student/dashboard');
-        } else if (userRole === 'admin') {  // 👈 ADD THIS CONDITION
-            navigate('/admin/dashboard'); 
-        } else {
-            console.error("Role mismatch or undefined:", userRole);
-            // Optional: Show error to user instead of silent fail
-            setMessage({ type: 'error', text: "Login successful, but role unknown." });
-        }
-    }, 1500);
-} else {
-                 setMessage({ type: 'error', text: response.data?.message || "Invalid credentials." });
-            } //🍜🍜🍜
         } catch (err) {
             console.error("Login error:", err);
             const errorMessage = err.response?.data?.message || "Invalid credentials. Try again.";
@@ -147,8 +96,8 @@ export default function LoginPage() {
                 <h2>Login</h2>
                 <MessageDisplay message={message?.text} type={message?.type} />
                 <form onSubmit={handleSubmit} noValidate>
-                    <FormInput label="Email" type="email" name="email" value={formData.email} onChange={handleChange} placeholder="Enter your email" icon="email" />
-                    <FormInput label="Password" type="password" name="password" value={formData.password} onChange={handleChange} placeholder="Enter your password" icon="password" />
+                    <FormInput label="Email" type="email" name="email" value={formData.email} onChange={handleChange} placeholder="Enter your email" />
+                    <FormInput label="Password" type="password" name="password" value={formData.password} onChange={handleChange} placeholder="Enter your password" />
                     <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={isLoading}>
                         {isLoading ? 'Logging in...' : 'Login'}
                     </button>

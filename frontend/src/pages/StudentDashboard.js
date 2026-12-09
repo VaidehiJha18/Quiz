@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import StudentSidebar from '../components/layout/StudentSidebar';
 import StudentQuizCard from '../components/quiz/StudentQuizCard';
-import { fetchStudentProfile, fetchStudentDashboard, api } from '../api/apiService';
+import { fetchStudentProfile, fetchStudentDashboard, api, logoutUser } from '../api/apiService';
 
 const styles = `
 @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap');
@@ -334,15 +334,38 @@ const StudentDashboard = () => {
     id: '...'
   });
 
+  const handleLogout = async () => {
+    try {
+      await logoutUser(); // Tells Flask to clear active_login_token in MySQL
+    } catch (err) {
+      console.error('Logout API error:', err);
+    } finally {
+      const savedDeviceId = localStorage.getItem('single_device_id');
+      localStorage.clear();
+      sessionStorage.clear();
+      if (savedDeviceId) {
+        localStorage.setItem('single_device_id', savedDeviceId);
+      }
+      navigate('/login', { replace: true });
+    }
+  };
+
   const handleSessionExpired = useCallback((err) => {
     if (err?.response?.status === 401) {
+      const savedDeviceId = localStorage.getItem('single_device_id');
+      localStorage.removeItem('single_device_session_token');
       localStorage.removeItem('session_token');
+      localStorage.removeItem('userRole');
       localStorage.removeItem('user');
+      sessionStorage.removeItem('single_device_session_token');
       sessionStorage.removeItem('session_token');
       sessionStorage.removeItem('user');
+      if (savedDeviceId) {
+        localStorage.setItem('single_device_id', savedDeviceId);
+      }
       alert(
         err?.response?.data?.message ||
-          'You have been logged out because this account logged in on another device.'
+          'Your session has expired. Please log in again.'
       );
       navigate('/login', { replace: true });
       return true;
@@ -636,7 +659,7 @@ const StudentDashboard = () => {
 
   return (
     <div className="student-dashboard-layout">
-      <StudentSidebar activeTab={activeTab} onTabChange={setActiveTab} />
+      <StudentSidebar activeTab={activeTab} onTabChange={setActiveTab} onLogout={handleLogout} />
 
       <div className="student-main-content">
         <div className="dashboard-top-bar">

@@ -1,4 +1,7 @@
 import axios from 'axios';
+
+// Point to local Flask server for testing (switch back to Render URL before deploying)
+// const API_BASE_URL = 'http://localhost:5000';
 const API_BASE_URL = process.env.REACT_APP_API_URL || 'https://quiz-backend-ce4h.onrender.com';
 
 const DEVICE_ID_STORAGE_KEY = 'single_device_id';
@@ -69,7 +72,8 @@ api.interceptors.response.use(
 
 // Auth endpoints
 export const loginUser = (data) => api.post('/auth/login', data);
-export const registerUser = (data) => api.post('/auth/signup', data); 
+export const registerUser = (data) => api.post('/auth/signup', data);
+export const logoutUser = () => api.post('/auth/logout');
 
 // Quiz endpoints
 export const fetchQuizzes = () => api.get('/prof/quizzes');
@@ -109,7 +113,7 @@ export const fetchStudentHistory = (studentId, courseId) =>
 export const overrideStudentGrade = (attemptId, newScore) => 
     api.put(`/prof/attempts/${attemptId}/override`, { new_score: newScore });
 
-// --- Dropdown API Calls (Add these to the bottom of apiService.js) ---
+// --- Dropdown API Calls ---
 
 // 1. Get schools
 export const fetchSchools = () => api.get('/prof/schools');
@@ -138,7 +142,7 @@ export const fetchTeacherCourses = () => api.get('/prof/my-courses');
 // 9. Course stats (useful for debugging why generation fails)
 export const fetchCourseStats = (courseId) => api.get(`/prof/course-stats?course_id=${courseId}`);
 
-//  10. Fetch available divisions for a course (For Publish Modal)
+// 10. Fetch available divisions for a course (For Publish Modal)
 export const fetchDivisions = (courseId) => api.get(`/prof/divisions?course_id=${courseId}`);
 
 // 11. Publish Quiz (Updates status to 'Published')
@@ -174,8 +178,7 @@ export const fetchQuizQuestions = (token, config = {}) =>
 
 // By PRIYANKA: Admin APIs
 export const getAdminStats = async () => {
-  // ✅ FIX: Added 'api/' to the URL and removed the leading slash before it
-  const response = await fetch(`${API_BASE_URL}api/admin/stats`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/stats`, {
     headers: {
       'Authorization': `Bearer ${localStorage.getItem('token')}`
     }
@@ -186,13 +189,11 @@ export const getAdminStats = async () => {
 
 export const getAdminUsers = async (searchTerm = '', school = 'All', branch = 'All', semester = 'All') => {
   try {
-    // ✅ FIX: Added 'api/' to the URL
-    const response = await fetch(`${API_BASE_URL}api/admin/users?search=${searchTerm}&school=${school}&branch=${branch}&semester=${semester}`, {
-    headers: {
-      'Authorization': `Bearer ${localStorage.getItem('token')}`
-    }
-  });
-    // ✅ FIX: Changed response.data to response.json() because you are using fetch(), not axios here
+    const response = await fetch(`${API_BASE_URL}/api/admin/users?search=${searchTerm}&school=${school}&branch=${branch}&semester=${semester}`, {
+      headers: {
+        'Authorization': `Bearer ${localStorage.getItem('token')}`
+      }
+    });
     if (!response.ok) {
       throw new Error("Failed to fetch admin users");
     }
@@ -203,24 +204,21 @@ export const getAdminUsers = async (searchTerm = '', school = 'All', branch = 'A
 };
 
 export const getAdminUserDetails = async (userId) => {
-  // This one was already correct, keeping it as is!
-  const response = await fetch(`http://localhost:5000/api/admin/users/${userId}`);
+  const response = await fetch(`${API_BASE_URL}/api/admin/users/${userId}`);
   if (!response.ok) {
     throw new Error('Failed to fetch user details');
   }
   return await response.json();
 };
 
-//Priyanka
+// Priyanka
 export const uploadAdminRoster = async (file) => {
-  // 1. Wrap the file in a FormData envelope
   const formData = new FormData();
   formData.append('file', file);
 
-  // ✅ FIX: Added 'api/' to the URL
-  const response = await fetch(`${API_BASE_URL}api/admin/users/upload`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/users/upload`, {
     method: 'POST',
-    body: formData, // Notice we don't use JSON.stringify here!
+    body: formData,
   });
 
   if (!response.ok) {
@@ -255,7 +253,7 @@ export const updateAdminUser = async (userId, userData) => {
 
 // --- ADMIN SETUP: SCHOOLS ---
 export const getAdminSchools = async () => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/schools`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/schools`, {
     headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
   });
   if (!response.ok) throw new Error("Failed to fetch schools");
@@ -263,7 +261,7 @@ export const getAdminSchools = async () => {
 };
 
 export const addAdminSchool = async (name) => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/schools`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/schools`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -276,7 +274,7 @@ export const addAdminSchool = async (name) => {
 };
 
 export const deleteAdminSchool = async (schoolId) => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/schools/${schoolId}`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/schools/${schoolId}`, {
     method: 'DELETE',
     headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
   });
@@ -289,7 +287,7 @@ export const deleteAdminSchool = async (schoolId) => {
 
 // --- ADMIN SETUP: PROGRAMS (BRANCHES) ---
 export const getAdminPrograms = async () => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/programs`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/programs`, {
     headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
   });
   if (!response.ok) throw new Error("Failed to fetch programs");
@@ -297,7 +295,7 @@ export const getAdminPrograms = async () => {
 };
 
 export const addAdminProgram = async (name, schoolId) => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/programs`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/programs`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -310,7 +308,7 @@ export const addAdminProgram = async (name, schoolId) => {
 };
 
 export const deleteAdminProgram = async (programId) => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/programs/${programId}`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/programs/${programId}`, {
     method: 'DELETE',
     headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
   });
@@ -320,9 +318,10 @@ export const deleteAdminProgram = async (programId) => {
   }
   return await response.json();
 };
+
 // --- ADMIN SETUP: SEMESTERS ---
 export const getAdminProgramSemesters = async () => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/program_semesters`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/program_semesters`, {
     headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
   });
   if (!response.ok) throw new Error("Failed to fetch program semesters");
@@ -330,7 +329,7 @@ export const getAdminProgramSemesters = async () => {
 };
 
 export const addAdminProgramSemester = async (programId, semNo) => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/program_semesters`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/program_semesters`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -346,7 +345,7 @@ export const addAdminProgramSemester = async (programId, semNo) => {
 };
 
 export const deleteAdminProgramSemester = async (programId, semesterId) => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/program_semesters/${programId}/${semesterId}`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/program_semesters/${programId}/${semesterId}`, {
     method: 'DELETE',
     headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
   });
@@ -359,7 +358,7 @@ export const deleteAdminProgramSemester = async (programId, semesterId) => {
 
 // --- ADMIN SETUP: DIVISIONS & BATCHES ---
 export const getAdminMappings = async () => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/mappings`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/mappings`, {
     headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
   });
   if (!response.ok) throw new Error("Failed to fetch mappings");
@@ -367,7 +366,7 @@ export const getAdminMappings = async () => {
 };
 
 export const addAdminMapping = async (payload) => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/mappings`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/mappings`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -383,7 +382,7 @@ export const addAdminMapping = async (payload) => {
 };
 
 export const deleteAdminMapping = async (p_id, s_id, d_id, b_id) => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/mappings/${p_id}/${s_id}/${d_id}/${b_id}`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/mappings/${p_id}/${s_id}/${d_id}/${b_id}`, {
     method: 'DELETE',
     headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
   });
@@ -396,7 +395,7 @@ export const deleteAdminMapping = async (p_id, s_id, d_id, b_id) => {
 
 // --- ADMIN SETUP: COURSES ---
 export const getAdminCourses = async () => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/courses`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/courses`, {
     headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
   });
   if (!response.ok) throw new Error("Failed to fetch courses");
@@ -404,7 +403,7 @@ export const getAdminCourses = async () => {
 };
 
 export const addAdminCourse = async (courseData) => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/courses`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/courses`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -420,7 +419,7 @@ export const addAdminCourse = async (courseData) => {
 };
 
 export const getAdminSemesterCourses = async () => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/semester_courses`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/semester_courses`, {
     headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
   });
   if (!response.ok) throw new Error("Failed to fetch semester courses");
@@ -428,7 +427,7 @@ export const getAdminSemesterCourses = async () => {
 };
 
 export const linkAdminSemesterCourse = async (semesterId, courseId) => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/semester_courses`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/semester_courses`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -444,7 +443,7 @@ export const linkAdminSemesterCourse = async (semesterId, courseId) => {
 };
 
 export const unlinkAdminSemesterCourse = async (semesterId, courseId) => {
-  const response = await fetch(`${API_BASE_URL}api/admin/setup/semester_courses/${semesterId}/${courseId}`, {
+  const response = await fetch(`${API_BASE_URL}/api/admin/setup/semester_courses/${semesterId}/${courseId}`, {
     method: 'DELETE',
     headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
   });
@@ -455,7 +454,6 @@ export const unlinkAdminSemesterCourse = async (semesterId, courseId) => {
   return await response.json();
 };
 
-//new addition
 // --- PHASE 2: EXAM PAPER GENERATION & ARCHIVE APIS ---
 
 // 1. Upload Question Paper Document (PDF, DOCX, CSV)
@@ -488,7 +486,6 @@ export const downloadPaperDocx = (paperId) => {
   });
 };
 
-//❤️❤️❤️❤️
 export const generateAIQuestions = async (formData) => {
   return await api.post('/prof/generate-ai-questions', formData, {
     headers: { 'Content-Type': 'multipart/form-data' }
