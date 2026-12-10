@@ -821,6 +821,55 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     );
   }
 
+  Widget _buildNormalCameraPreview({
+    double? width,
+    double? height,
+    double borderRadius = 10,
+    BoxFit fit = BoxFit.cover,
+  }) {
+    final controller = _cameraController;
+    if (!_cameraReady || controller == null || !controller.value.isInitialized) {
+      return const SizedBox.shrink();
+    }
+
+    final isPortrait = MediaQuery.of(context).orientation == Orientation.portrait;
+    final rawRatio = controller.value.aspectRatio;
+    final previewAspectRatio =
+        isPortrait && rawRatio > 1 ? (1 / rawRatio) : rawRatio;
+
+    final previewSize = controller.value.previewSize;
+    final childWidth = previewSize == null
+        ? 100.0
+        : (isPortrait ? previewSize.height : previewSize.width);
+    final childHeight = previewSize == null
+        ? 100.0
+        : (isPortrait ? previewSize.width : previewSize.height);
+
+    final Widget child = width != null && height != null
+        ? SizedBox(
+            width: width,
+            height: height,
+            child: FittedBox(
+              fit: fit,
+              clipBehavior: Clip.hardEdge,
+              child: SizedBox(
+                width: childWidth,
+                height: childHeight,
+                child: CameraPreview(controller),
+              ),
+            ),
+          )
+        : AspectRatio(
+            aspectRatio: previewAspectRatio,
+            child: CameraPreview(controller),
+          );
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(borderRadius),
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_initializingSession) {
@@ -1087,13 +1136,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                 ),
                 if (_cameraReady && _cameraController != null) ...[
                   const SizedBox(height: 6),
-                  SizedBox(
-                    height: 150,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
-                      child: CameraPreview(_cameraController!),
-                    ),
-                  ),
+                  _buildNormalCameraPreview(borderRadius: 10),
                 ],
                 const SizedBox(height: 14),
                 FilledButton.icon(
@@ -1344,13 +1387,11 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                     ),
                   const Spacer(),
                   if (_cameraReady && _cameraController != null)
-                    SizedBox(
+                    _buildNormalCameraPreview(
                       width: 64,
                       height: 48,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: CameraPreview(_cameraController!),
-                      ),
+                      borderRadius: 8,
+                      fit: BoxFit.cover,
                     )
                   else
                     const Chip(
