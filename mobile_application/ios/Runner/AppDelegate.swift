@@ -23,20 +23,25 @@ import UIKit
   ) -> Bool {
     GeneratedPluginRegistrant.register(with: self)
 
-    if let controller = window?.rootViewController as? FlutterViewController {
+    if let registrar = self.registrar(forPlugin: "ExamProctorPlugin") {
+      let messenger = registrar.messenger()
+
       let eventChannel = FlutterEventChannel(
         name: EVENT_CHANNEL,
-        binaryMessenger: controller.binaryMessenger
+        binaryMessenger: messenger
       )
-      eventChannel.setStreamHandler(ProctorStreamHandler(onListen: { [weak self] sink in
-        self?.eventSink = sink
-      }, onCancel: { [weak self] in
-        self?.eventSink = nil
-      }))
+      eventChannel.setStreamHandler(ProctorStreamHandler(
+        onListen: { [weak self] sink in
+          self?.eventSink = sink
+        },
+        onCancel: { [weak self] in
+          self?.eventSink = nil
+        }
+      ))
 
       let methodChannel = FlutterMethodChannel(
         name: METHOD_CHANNEL,
-        binaryMessenger: controller.binaryMessenger
+        binaryMessenger: messenger
       )
       methodChannel.setMethodCallHandler { [weak self] call, result in
         guard let self = self else { return }
@@ -45,7 +50,10 @@ import UIKit
           self.examActive = true
           UIApplication.shared.isIdleTimerDisabled = true
           if UIScreen.main.isCaptured {
-            self.emitViolation(type: "screenshot_attempt", detail: "Screen recording or AirPlay mirroring is active")
+            self.emitViolation(
+              type: "screenshot_attempt",
+              detail: "Screen recording or AirPlay mirroring is active"
+            )
           }
           result(true)
         case "exitExamLockdown":
@@ -55,30 +63,61 @@ import UIKit
           result(true)
         case "isGuidedAccessEnabled":
           result(UIAccessibility.isGuidedAccessEnabled)
+        case "isScreenCaptured":
+          result(UIScreen.main.isCaptured)
+        case "openIosAccessibilitySettings":
+          if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+          }
+          result(true)
         default:
           result(false)
         }
       }
     }
 
+    // 1. iOS Screenshot Detection (triggers strike immediately when taken)
     NotificationCenter.default.addObserver(
       forName: UIApplication.userDidTakeScreenshotNotification,
       object: nil,
       queue: .main
     ) { [weak self] _ in
-      self?.emitViolation(type: "screenshot_attempt", detail: "Screenshot taken on iPhone/iPad")
+      self?.emitViolation(
+        type: "screenshot_attempt",
+        detail: "Screenshot captured on iPhone/iPad"
+      )
     }
 
+    // 2. iOS Screen Recording / AirPlay Mirroring Detection
     NotificationCenter.default.addObserver(
       forName: UIScreen.capturedDidChangeNotification,
       object: nil,
       queue: .main
     ) { [weak self] _ in
       if UIScreen.main.isCaptured {
-        self?.emitViolation(type: "screenshot_attempt", detail: "Screen recording or mirroring started")
+        self?.emitViolation(
+          type: "screenshot_attempt",
+          detail: "Screen recording or mirroring started"
+        )
       }
     }
 
+    // 3. iOS Guided Access Status Monitor (detects if enabled or exited mid-exam)
+    NotificationCenter.default.addObserver(
+      forName: UIAccessibility.guidedAccessStatusDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      if self.examActive && !UIAccessibility.isGuidedAccessEnabled {
+        self.emitViolation(
+          type: "guided_access_exited",
+          detail: "Guided Access lockdown was turned off during the exam"
+        )
+      }
+    }
+
+    // 4. iOS Banner Tap / Control Center / App Switcher Detection
     NotificationCenter.default.addObserver(
       forName: UIApplication.willResignActiveNotification,
       object: nil,
@@ -86,7 +125,10 @@ import UIKit
     ) { [weak self] _ in
       guard let self = self, self.examActive else { return }
       self.addPrivacyBlur()
-      self.emitViolation(type: "notification_shade_or_overlay", detail: "Notification Center, banner, or app switcher opened")
+      self.emitViolation(
+        type: "notification_shade_or_overlay",
+        detail: "Notification banner, Control Center, or app switcher opened"
+      )
     }
 
     NotificationCenter.default.addObserver(

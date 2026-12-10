@@ -1,3 +1,4 @@
+//vaidehi
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -59,8 +60,8 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   String? _faceStatusMessage;
 
   bool _dndAccessGranted = false;
-  bool _iosFocusConfirmed = false;
   bool _iosGuidedAccessOn = false;
+  Timer? _iosLockCheckTimer;
 
   bool _quizStarted = false;
   bool _submitting = false;
@@ -103,12 +104,19 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     );
     _syncManager.addListener(_onSyncStateChanged);
     _refreshSilencePermission();
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      _iosLockCheckTimer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _refreshSilencePermission(),
+      );
+    }
     _initSession();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _iosLockCheckTimer?.cancel();
     _syncManager.removeListener(_onSyncStateChanged);
     _syncManager.dispose();
     _proctorEventSubscription?.cancel();
@@ -140,11 +148,8 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
         final guidedOn = await _proctorControlChannel
                 .invokeMethod<bool>('isGuidedAccessEnabled') ??
             false;
-        if (mounted) {
-          setState(() {
-            _iosGuidedAccessOn = guidedOn;
-            if (guidedOn) _iosFocusConfirmed = true;
-          });
+        if (mounted && _iosGuidedAccessOn != guidedOn) {
+          setState(() => _iosGuidedAccessOn = guidedOn);
         }
       } catch (_) {}
     }
@@ -208,6 +213,14 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                   title: 'Notification Bar / Overlay Opened',
                   message:
                       'Pulling down the notification bar, tapping a banner, or opening an overlay is prohibited.',
+                );
+                break;
+              case 'guided_access_exited':
+                _recordViolation(
+                  type: 'guided_access_exited',
+                  title: 'Guided Access Disabled',
+                  message:
+                      'Guided Access lockdown was turned off during the exam.',
                 );
                 break;
             }
@@ -294,7 +307,8 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     final text = error.toString().toLowerCase();
     return text.contains('(401)') ||
         text.contains('401') ||
-        text.contains('logged out because this account logged in on another device') ||
+        text.contains(
+            'logged out because this account logged in on another device') ||
         text.contains('session_replaced');
   }
 
@@ -538,6 +552,34 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
         ),
       );
       return;
+    }
+
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      if (!_iosGuidedAccessOn) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Please turn on Guided Access (triple-click side button) before starting.',
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
+      final capturing = await _proctorControlChannel
+              .invokeMethod<bool>('isScreenCaptured') ??
+          false;
+      if (capturing && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Stop screen recording or AirPlay mirroring before starting the quiz.',
+            ),
+            backgroundColor: Colors.red,
+          ),
+        );
+        return;
+      }
     }
 
     await _enterStrictExamMode();
@@ -910,9 +952,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   Widget _buildLockdownLobby(QuizSessionPayload session) {
     final mins = (session.durationSeconds / 60).ceil();
     final isAndroid = defaultTargetPlatform == TargetPlatform.android;
-    final silenceReady = isAndroid
-        ? _dndAccessGranted
-        : (_iosFocusConfirmed || _iosGuidedAccessOn);
+    final silenceReady = isAndroid ? _dndAccessGranted : _iosGuidedAccessOn;
     final canStart = _faceVerified && !_isVerifyingFace && silenceReady;
 
     return Scaffold(
@@ -1015,15 +1055,21 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                 else
                   _buildStepCard(
                     stepNumber: 1,
-                    title: (_iosFocusConfirmed || _iosGuidedAccessOn)
-                        ? 'iPhone Notifications Silenced'
-                        : 'Silence iPhone Notifications Before Starting',
+                    title: _iosGuidedAccessOn
+                        ? 'Guided Access Active (Notifications Blocked)'
+                        : 'Enable iPhone Guided Access (Required)',
                     subtitle: _iosGuidedAccessOn
-                        ? 'Guided Access is active—all banners and app switching are locked until exam completion.'
-                        : 'Turn on Do Not Disturb / Focus from Control Center (or triple-click side button for Guided Access) so WhatsApp banners cannot appear.',
-                    isDone: _iosFocusConfirmed || _iosGuidedAccessOn,
-                    buttonLabel: 'I Have Silenced Notifications',
-                    onPressed: () => setState(() => _iosFocusConfirmed = true),
+                        ? 'Verified ON: incoming WhatsApp/SMS notifications, Control Center, and app switching are locked.'
+                        : '1. Open iPhone Settings → Accessibility → Guided Access and turn it ON.\n'
+                            '2. Return here and triple-click the Side Button (or Home Button) → tap Start. This box turns green automatically.',
+                    isDone: _iosGuidedAccessOn,
+                    buttonLabel: 'Open iPhone Settings',
+                    onPressed: () async {
+                      try {
+                        await _proctorControlChannel
+                            .invokeMethod('openIosAccessibilitySettings');
+                      } catch (_) {}
+                    },
                   ),
                 _buildStepCard(
                   stepNumber: 2,
