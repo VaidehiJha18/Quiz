@@ -336,121 +336,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     }
   }
 
-  // Future<void> _verifyFaceAndEnableCamera() async {
-  //   if (_isVerifyingFace) return;
-
-  //   setState(() {
-  //     _isVerifyingFace = true;
-  //     _faceVerified = false;
-  //     _faceStatusMessage = 'Starting camera and checking your face...';
-  //   });
-
-  //   try {
-  //     final cameras = await availableCameras();
-  //     if (cameras.isNotEmpty) {
-  //       final frontCam = cameras.firstWhere(
-  //         (c) => c.lensDirection == CameraLensDirection.front,
-  //         orElse: () => cameras.first,
-  //       );
-
-  //       final oldController = _cameraController;
-  //       _cameraController = null;
-  //       if (oldController != null) {
-  //         if (oldController.value.isStreamingImages) {
-  //           await oldController.stopImageStream().catchError((_) {});
-  //         }
-  //         await oldController.dispose();
-  //       }
-
-  //       final controller = CameraController(
-  //         frontCam,
-  //         ResolutionPreset.medium,
-  //         enableAudio: false,
-  //       );
-  //       await controller.initialize();
-  //       if (!mounted) {
-  //         await controller.dispose();
-  //         return;
-  //       }
-
-  //       setState(() {
-  //         _cameraController = controller;
-  //         _cameraReady = true;
-  //       });
-
-  //       _proctorFaceService.resetStreaks();
-  //       final completer = Completer<String?>();
-
-  //       await controller.startImageStream((CameraImage image) async {
-  //         if (completer.isCompleted || _isProcessingFrame) return;
-  //         _isProcessingFrame = true;
-  //         try {
-  //           final issueMsg = await _proctorFaceService.verifySingleFaceReady(
-  //             image,
-  //             frontCam,
-  //             controller.value.deviceOrientation,
-  //           );
-  //           if (issueMsg == null) {
-  //             if (!completer.isCompleted) completer.complete(null);
-  //           } else if (mounted && !completer.isCompleted) {
-  //             setState(() => _faceStatusMessage = issueMsg);
-  //           }
-  //         } catch (e) {
-  //           if (!completer.isCompleted) {
-  //             completer.complete('Face check error: $e');
-  //           }
-  //         } finally {
-  //           _isProcessingFrame = false;
-  //         }
-  //       });
-
-  //       final errorMsg = await completer.future.timeout(
-  //         const Duration(seconds: 8),
-  //         onTimeout: () =>
-  //             _faceStatusMessage ??
-  //             'Could not verify face. Please look straight at the camera.',
-  //       );
-
-  //       if (controller.value.isStreamingImages) {
-  //         await controller.stopImageStream().catchError((_) {});
-  //       }
-
-  //       if (!mounted) return;
-  //       if (errorMsg == null) {
-  //         setState(() {
-  //           _faceVerified = true;
-  //           _isVerifyingFace = false;
-  //           _faceStatusMessage = 'Face verified. You may start the quiz.';
-  //         });
-  //       } else {
-  //         setState(() {
-  //           _faceVerified = false;
-  //           _isVerifyingFace = false;
-  //           _faceStatusMessage = errorMsg;
-  //         });
-  //       }
-  //       return;
-  //     }
-  //   } catch (e) {
-  //     if (!mounted) return;
-  //     setState(() {
-  //       _cameraReady = false;
-  //       _faceVerified = false;
-  //       _isVerifyingFace = false;
-  //       _faceStatusMessage = 'Camera initialization failed: $e';
-  //     });
-  //     return;
-  //   }
-
-  //   if (!mounted) return;
-  //   setState(() {
-  //     _cameraReady = false;
-  //     _faceVerified = false;
-  //     _isVerifyingFace = false;
-  //     _faceStatusMessage = 'No camera detected on this device.';
-  //   });
-  // }
-  Future<void> _verifyFaceAndEnableCamera() async {
+Future<void> _verifyFaceAndEnableCamera() async {
     if (_isVerifyingFace) return;
 
     setState(() {
@@ -521,7 +407,6 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
         final errorMsg = await completer.future.timeout(
           const Duration(seconds: 8),
           onTimeout: () =>
-              _faceStatusMessage ??
               'Could not verify face. Please look straight at the camera.',
         );
 
