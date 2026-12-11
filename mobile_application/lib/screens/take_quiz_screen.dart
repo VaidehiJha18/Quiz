@@ -61,6 +61,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
 
   bool _dndAccessGranted = false;
   bool _iosDndConfirmed = false;
+  bool _iosControlCenterOpened = false;
 
   bool _quizStarted = false;
   bool _submitting = false;
@@ -245,7 +246,18 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
       return;
     }
 
-    if (!_quizStarted || _submitted || _submitting) return;
+    if (!_quizStarted) {
+      if (defaultTargetPlatform == TargetPlatform.iOS &&
+          (state == AppLifecycleState.inactive ||
+              state == AppLifecycleState.paused)) {
+        if (mounted && !_iosControlCenterOpened) {
+          setState(() => _iosControlCenterOpened = true);
+        }
+      }
+      return;
+    }
+
+    if (_submitted || _submitting) return;
 
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
@@ -1035,12 +1047,27 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                         : 'Turn ON iPhone Do Not Disturb',
                     subtitle: _iosDndConfirmed
                         ? 'Confirmed: Do Not Disturb is ON so incoming banners are silenced during the quiz.'
-                        : '1. Swipe down from the top-right corner of your iPhone screen.\n'
-                            '2. Tap Focus → turn ON Do Not Disturb.\n'
-                            '3. Tap the button below to confirm.',
+                        : _iosControlCenterOpened
+                            ? 'Control Center detected! Now tap below to confirm Do Not Disturb (moon icon) is ON.'
+                            : '1. Swipe down from the top-right corner of your iPhone screen.\n'
+                                '2. Tap Focus → turn ON Do Not Disturb (moon icon appears at top).\n'
+                                '3. Return here and tap the button below.',
                     isDone: _iosDndConfirmed,
                     buttonLabel: 'I Have Enabled Do Not Disturb',
-                    onPressed: () => setState(() => _iosDndConfirmed = true),
+                    onPressed: () {
+                      if (!_iosControlCenterOpened) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Please swipe down from the top-right corner and turn ON Do Not Disturb first.',
+                            ),
+                            backgroundColor: Colors.red,
+                          ),
+                        );
+                        return;
+                      }
+                      setState(() => _iosDndConfirmed = true);
+                    },
                   ),
                 _buildStepCard(
                   stepNumber: 2,
