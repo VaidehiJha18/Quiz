@@ -1,7 +1,8 @@
 class ApiConfig {
   // Live Flask backend hosted on Render (no trailing slash)
   static const String baseUrl = 'https://quiz-backend-ce4h.onrender.com';
-    // static const String baseUrl = 'https://84q7s8w5-5000.inc1.devtunnels.ms/';
+  // static const String baseUrl = 'https://84q7s8w5-5000.inc1.devtunnels.ms/';
+
   // Auth endpoints (backend/routes/auth.py)
   static const String loginUrl = '$baseUrl/auth/login';
   static const String signupUrl = '$baseUrl/auth/signup';
@@ -37,11 +38,6 @@ class ApiConfig {
   static const String profOverrideGradeUrl = '$baseUrl/prof/override-grade';
   static const String profAnalyticsUrl = '$baseUrl/prof/analytics';
   static const String profExportMarksUrl = '$baseUrl/prof/export-marks';
-  static const String profGenerateCustomPaperUrl = '$baseUrl/prof/generate-custom-paper';
-  static const String profPastPapersUrl = '$baseUrl/prof/past-papers';
-  static const String profPaperDetailsUrl = '$baseUrl/prof/paper-details';
-  static const String profExportPaperDocxUrl = '$baseUrl/prof/export-paper-docx';
-  static const String profUploadPaperFileUrl = '$baseUrl/prof/upload-paper-file';
 
   // Admin endpoints (backend/routes/admin.py)
   static const String adminStatsUrl = '$baseUrl/api/admin/stats';

@@ -60,8 +60,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   String? _faceStatusMessage;
 
   bool _dndAccessGranted = false;
-  bool _iosGuidedAccessOn = false;
-  Timer? _iosLockCheckTimer;
+  bool _iosDndConfirmed = false;
 
   bool _quizStarted = false;
   bool _submitting = false;
@@ -104,19 +103,12 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     );
     _syncManager.addListener(_onSyncStateChanged);
     _refreshSilencePermission();
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
-      _iosLockCheckTimer = Timer.periodic(
-        const Duration(seconds: 1),
-        (_) => _refreshSilencePermission(),
-      );
-    }
     _initSession();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _iosLockCheckTimer?.cancel();
     _syncManager.removeListener(_onSyncStateChanged);
     _syncManager.dispose();
     _proctorEventSubscription?.cancel();
@@ -141,15 +133,6 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
             false;
         if (mounted) {
           setState(() => _dndAccessGranted = dndOk);
-        }
-      } catch (_) {}
-    } else if (defaultTargetPlatform == TargetPlatform.iOS) {
-      try {
-        final guidedOn = await _proctorControlChannel
-                .invokeMethod<bool>('isGuidedAccessEnabled') ??
-            false;
-        if (mounted && _iosGuidedAccessOn != guidedOn) {
-          setState(() => _iosGuidedAccessOn = guidedOn);
         }
       } catch (_) {}
     }
@@ -213,14 +196,6 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                   title: 'Notification Bar / Overlay Opened',
                   message:
                       'Pulling down the notification bar, tapping a banner, or opening an overlay is prohibited.',
-                );
-                break;
-              case 'guided_access_exited':
-                _recordViolation(
-                  type: 'guided_access_exited',
-                  title: 'Guided Access Disabled',
-                  message:
-                      'Guided Access lockdown was turned off during the exam.',
                 );
                 break;
             }
@@ -555,11 +530,11 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     }
 
     if (defaultTargetPlatform == TargetPlatform.iOS) {
-      if (!_iosGuidedAccessOn) {
+      if (!_iosDndConfirmed) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
-              'Please turn on Guided Access (triple-click side button) before starting.',
+              'Please enable Do Not Disturb on your iPhone and confirm Step 1 before starting.',
             ),
             backgroundColor: Colors.red,
           ),
@@ -722,7 +697,6 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     }
 
     try {
-      // Flush any unsynced answers left in the sliding window first
       await _syncManager.flushWindow();
 
       final result = await _engineService.submitQuizAttempt(
@@ -797,7 +771,6 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
     return Colors.grey.shade300;
   }
 
-  /// Completely invisible while online; only appears if network drops.
   Widget _buildSyncStatusPill() {
     if (_syncManager.syncStatus != 'offline') {
       return const SizedBox.shrink();
@@ -928,7 +901,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                   subtitle,
                   style: const TextStyle(fontSize: 12, color: Colors.black54),
                 ),
-                if (!isDone) ...[
+                if (!isDone && onPressed != null) ...[
                   const SizedBox(height: 8),
                   SizedBox(
                     height: 35,
@@ -952,7 +925,7 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
   Widget _buildLockdownLobby(QuizSessionPayload session) {
     final mins = (session.durationSeconds / 60).ceil();
     final isAndroid = defaultTargetPlatform == TargetPlatform.android;
-    final silenceReady = isAndroid ? _dndAccessGranted : _iosGuidedAccessOn;
+    final silenceReady = isAndroid ? _dndAccessGranted : _iosDndConfirmed;
     final canStart = _faceVerified && !_isVerifyingFace && silenceReady;
 
     return Scaffold(
@@ -1017,11 +990,13 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                         ),
                       ),
                       const SizedBox(height: 6),
-                      const Text(
-                        '• True full-screen mode starts when you press Start Quiz; all notifications are silenced until you submit and restored automatically afterward.',
+                      Text(
+                        isAndroid
+                            ? '• True full-screen mode starts when you press Start Quiz; all notifications are silenced until you submit and restored automatically afterward.'
+                            : '• Full-screen exam mode starts when you press Start Quiz. Enable Do Not Disturb so incoming WhatsApp/SMS banners do not pop up.',
                       ),
                       const Text(
-                        '• Screenshots, split-screen, app switching, or pulling the top bar logs a violation.',
+                        '• Screenshots, screen recording, app switching, or pulling down the top bar logs a violation.',
                       ),
                       Text(
                         '• Reaching ${session.maxViolations} violations auto-submits immediately.',
@@ -1055,21 +1030,17 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
                 else
                   _buildStepCard(
                     stepNumber: 1,
-                    title: _iosGuidedAccessOn
-                        ? 'Guided Access Active (Notifications Blocked)'
-                        : 'Enable iPhone Guided Access (Required)',
-                    subtitle: _iosGuidedAccessOn
-                        ? 'Verified ON: incoming WhatsApp/SMS notifications, Control Center, and app switching are locked.'
-                        : '1. Open iPhone Settings → Accessibility → Guided Access and turn it ON.\n'
-                            '2. Return here and triple-click the Side Button (or Home Button) → tap Start. This box turns green automatically.',
-                    isDone: _iosGuidedAccessOn,
-                    buttonLabel: 'Open iPhone Settings',
-                    onPressed: () async {
-                      try {
-                        await _proctorControlChannel
-                            .invokeMethod('openIosAccessibilitySettings');
-                      } catch (_) {}
-                    },
+                    title: _iosDndConfirmed
+                        ? 'iPhone Do Not Disturb Enabled'
+                        : 'Turn ON iPhone Do Not Disturb',
+                    subtitle: _iosDndConfirmed
+                        ? 'Confirmed: Do Not Disturb is ON so incoming banners are silenced during the quiz.'
+                        : '1. Swipe down from the top-right corner of your iPhone screen.\n'
+                            '2. Tap Focus → turn ON Do Not Disturb.\n'
+                            '3. Tap the button below to confirm.',
+                    isDone: _iosDndConfirmed,
+                    buttonLabel: 'I Have Enabled Do Not Disturb',
+                    onPressed: () => setState(() => _iosDndConfirmed = true),
                   ),
                 _buildStepCard(
                   stepNumber: 2,
