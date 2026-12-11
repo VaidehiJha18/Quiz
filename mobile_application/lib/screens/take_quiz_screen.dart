@@ -553,20 +553,22 @@ class _TakeQuizScreenState extends State<TakeQuizScreen>
         );
         return;
       }
-      final capturing = await _proctorControlChannel
-              .invokeMethod<bool>('isScreenCaptured') ??
-          false;
-      if (capturing && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Stop screen recording or AirPlay mirroring before starting the quiz.',
+      try {
+        final capturing = await _proctorControlChannel
+                .invokeMethod<bool>('isScreenCaptured') ??
+            false;
+        if (capturing && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Stop screen recording or AirPlay mirroring before starting the quiz.',
+              ),
+              backgroundColor: Colors.red,
             ),
-            backgroundColor: Colors.red,
-          ),
-        );
-        return;
-      }
+          );
+          return;
+        }
+      } catch (_) {}
     }
 
     await _enterStrictExamMode();
