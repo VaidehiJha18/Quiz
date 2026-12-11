@@ -1,26 +1,40 @@
+import hashlib
 import json
+import re
 import numpy as np
-from sentence_transformers import SentenceTransformer
 
-# Lazy-loaded singleton so Flask starts fast and only loads the model once
-_model = None
-MODEL_NAME = "all-MiniLM-L6-v2"
+VECTOR_DIM = 384
 
 
-def get_model():
-    global _model
-    if _model is None:
-        print(f"[SemanticService] Loading Transformer model '{MODEL_NAME}'...")
-        _model = SentenceTransformer(MODEL_NAME)
-    return _model
+def _tokenize(text: str) -> list:
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", text.lower())
+    words = [w for w in cleaned.split() if len(w) > 1]
+    tokens = list(words)
+    # Add word bigrams for phrase-level semantic overlap
+    tokens.extend(f"{words[i]}_{words[i + 1]}" for i in range(len(words) - 1))
+    return tokens
 
 
 def compute_embedding(text: str) -> list:
-    """Converts raw question text into a 384-dimensional normalized vector."""
+    """Converts raw question text into a 384-dimensional normalized vector without PyTorch."""
     if not text or not text.strip():
         return []
-    model = get_model()
-    vec = model.encode(text.strip(), normalize_embeddings=True)
+
+    tokens = _tokenize(text)
+    if not tokens:
+        return []
+
+    vec = np.zeros(VECTOR_DIM, dtype=np.float32)
+    for tok in tokens:
+        digest = hashlib.blake2b(tok.encode("utf-8"), digest_size=8).digest()
+        val = int.from_bytes(digest, "little")
+        idx = val % VECTOR_DIM
+        sign = 1.0 if ((val >> 32) & 1) == 0 else -1.0
+        vec[idx] += sign
+
+    norm = np.linalg.norm(vec)
+    if norm > 0:
+        vec = vec / norm
     return vec.tolist()
 
 
@@ -38,11 +52,11 @@ def parse_cached_vector(raw_vec):
 
 def get_or_compute_embedding(cursor, question_id: int, question_txt: str, cached_vec=None) -> list:
     """
-    Returns cached embedding if present; otherwise computes it via the Transformer
+    Returns cached embedding if present; otherwise computes a lightweight normalized vector
     and caches it in question_bank.semantic_vector for future generations.
     """
     vec = parse_cached_vector(cached_vec)
-    if vec:
+    if vec and len(vec) == VECTOR_DIM:
         return vec
 
     vec = compute_embedding(question_txt)
@@ -63,6 +77,8 @@ def cosine_similarity(vec_a: list, vec_b: list) -> float:
         return 0.0
     a = np.asarray(vec_a, dtype=np.float32)
     b = np.asarray(vec_b, dtype=np.float32)
+    if a.shape != b.shape:
+        return 0.0
     denom = np.linalg.norm(a) * np.linalg.norm(b)
     if denom == 0:
         return 0.0

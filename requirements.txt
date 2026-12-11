@@ -10,14 +10,13 @@ blinker==1.9.0
 # Flask Extensions
 Flask-WTF==1.2.2
 WTForms==3.2.1
-flask-cors==6.0.1  
-Flask-PyMongo==3.0.1 # Only keep if you use PyMongo/MongoDB, otherwise remove!
+flask-cors==6.0.1
 
 # Database Connector (MySQL)
-PyMySQL==1.1.2    
+PyMySQL==1.1.2
 
 # Production Server
-gunicorn==23.0.0  
+gunicorn==23.0.0
 
 # Authentication/Hashing
 argon2-cffi==25.1.0
@@ -27,14 +26,8 @@ bcrypt==3.2.2
 # C/Python Interface (Required by argon2-cffi)
 cffi==2.0.0
 pycparser==2.23
-# argon2
-# argon2-cffi
-# bcrypt
-flask
-flask-cors
-flask-wtf
-gunicorn
-pymysql
+
+# Data & Document Processing
 pandas
 openpyxl
 flask-excel
@@ -48,6 +41,5 @@ python-pptx
 google-genai
 tenacity
 
-# Semantic Question Deduplication
-sentence-transformers
+# Lightweight Semantic Deduplication
 numpy
