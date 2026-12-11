@@ -61,18 +61,22 @@ def submit_student_quiz(token, student_id, answers, attempt_id=None):
                 """
                 UPDATE quiz_attempt
                 SET total_score = %s,
-                    submit_time = NOW()
+                    submit_time = NOW(),
+                    attempt_status = 'Submitted',
+                    is_submitted = 1,
+                    student_id = COALESCE(student_id, %s),
+                    quiz_id = COALESCE(quiz_id, %s)
                 WHERE attempt_id = %s
                 """,
-                (score, attempt_id)
+                (score, student_id, quiz_id, attempt_id)
             )
         else:
             cursor.execute(
                 """
-                INSERT INTO quiz_attempt (start_time, submit_time, total_score, is_published)
-                VALUES (NOW(), NOW(), %s, 0)
+                INSERT INTO quiz_attempt (start_time, submit_time, total_score, is_published, attempt_status, is_submitted, student_id, quiz_id)
+                VALUES (NOW(), NOW(), %s, 0, 'Submitted', 1, %s, %s)
                 """,
-                (score,)
+                (score, student_id, quiz_id)
             )
             attempt_id = cursor.lastrowid
             cursor.execute(
@@ -85,6 +89,31 @@ def submit_student_quiz(token, student_id, answers, attempt_id=None):
     except Exception:
         conn.rollback()
         raise
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def publish_quiz_results(attempt_ids):
+    if not attempt_ids:
+        return False
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        clean_ids = [int(aid) for aid in attempt_ids if aid is not None]
+        if not clean_ids:
+            return False
+        placeholders = ', '.join(['%s'] * len(clean_ids))
+        cursor.execute(
+            f"UPDATE quiz_attempt SET is_published = 1 WHERE attempt_id IN ({placeholders})",
+            tuple(clean_ids)
+        )
+        conn.commit()
+        return True
+    except Exception as e:
+        conn.rollback()
+        print(f"Error publishing quiz results: {e}")
+        return False
     finally:
         cursor.close()
         conn.close()
@@ -125,7 +154,7 @@ def get_courses_for_teacher(teacher_id):
         conn.close()
 
 
-# 2. Add a New Question           ❤️❤️❤️❤️❤️
+# 2. Add a New Question
 def insert_question(form_data, teacher_id):
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -254,7 +283,6 @@ def fetch_questions(employee_id, fetch_scope='creator', course_id=None):
             'option_text': row['option_text'],
             'is_correct': row['is_correct']
         })
-    print(questions_with_options)
     return questions_with_options
 
 
@@ -398,7 +426,7 @@ def delete_question(question_id):
         conn.close()
 
 
-# 8. Generate and Save Quiz ❤️❤️❤️❤️❤️
+# 8. Generate and Save Quiz
 def generate_and_save_quiz(teacher_id, course_id, teacher_name, selected_units=None, num_questions=10, similarity_threshold=0.80):
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
@@ -557,7 +585,7 @@ def generate_and_save_quiz(teacher_id, course_id, teacher_name, selected_units=N
         conn.close()
 
 
-# 9. Generate Quiz  ❤️❤️❤️❤️❤️
+# 9. Get Professor Quizzes
 def get_professor_quizzes(teacher_id):
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
@@ -612,7 +640,7 @@ def get_professor_quizzes(teacher_id):
         conn.close()
 
 
-# 10. Get Quiz Preview ❤️❤️❤️❤️❤️
+# 10. Get Quiz Preview
 def get_quiz_preview_details(token):
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
@@ -663,7 +691,7 @@ def get_quiz_preview_details(token):
         conn.close()
 
 
-# 11. Delete Quiz ❤️❤️❤️❤️❤️
+# 11. Delete Quiz
 def delete_quiz(quiz_id):
     conn = get_db_connection()
     cursor = conn.cursor()

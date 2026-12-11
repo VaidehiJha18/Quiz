@@ -431,19 +431,24 @@ def get_quiz_results_table_endpoint(quiz_id):
     cursor = conn.cursor(pymysql.cursors.DictCursor)
     try:
         sql = """
-            SELECT 
+            SELECT DISTINCT
                 qa.attempt_id,
-                sqa.student_id,
-                COALESCE(s.enrollment_no, CAST(sqa.student_id AS CHAR)) AS enrollment_no,
+                COALESCE(sqa.student_id, qa.student_id) AS student_id,
+                COALESCE(s.enrollment_no, CAST(COALESCE(sqa.student_id, qa.student_id) AS CHAR)) AS enrollment_no,
                 COALESCE(s.f_name, ua.user_name, '') AS f_name,
                 COALESCE(s.l_name, '') AS l_name,
                 COALESCE(
                     NULLIF(TRIM(CONCAT(COALESCE(s.f_name, ''), ' ', COALESCE(s.l_name, ''))), ''),
                     ua.user_name,
-                    CAST(sqa.student_id AS CHAR)
+                    CAST(COALESCE(sqa.student_id, qa.student_id) AS CHAR)
                 ) AS name,
                 COALESCE(qa.total_score, 0) AS total_score,
                 COALESCE(qa.total_score, 0) AS final_score,
+                (SELECT COALESCE(SUM(qb.marks), COUNT(*))
+                 FROM quiz_questions_generated qqg
+                 JOIN question_bank qb ON qqg.question_id = qb.id
+                 WHERE qqg.quiz_id = %s) AS total_marks,
+                COALESCE(qa.attempt_status, 'Submitted') AS status,
                 qa.submit_time,
                 qa.submit_time AS submitted_at,
                 COALESCE(qa.is_published, 0) AS is_published,
@@ -451,18 +456,33 @@ def get_quiz_results_table_endpoint(quiz_id):
                 0 AS violation_count,
                 'None' AS violations_triggered
             FROM quiz_attempt qa
-            JOIN student_quiz_attempt sqa ON qa.attempt_id = sqa.attempt_id
-            LEFT JOIN student s 
-                ON sqa.student_id = s.id OR sqa.student_id = s.user_id
-            LEFT JOIN user_account ua 
-                ON sqa.student_id = ua.user_id OR s.user_id = ua.user_id
-            WHERE sqa.quiz_id = %s
+            LEFT JOIN student_quiz_attempt sqa ON qa.attempt_id = sqa.attempt_id
+            LEFT JOIN student s
+                ON COALESCE(sqa.student_id, qa.student_id) = s.id
+                OR COALESCE(sqa.student_id, qa.student_id) = s.user_id
+            LEFT JOIN user_account ua
+                ON COALESCE(sqa.student_id, qa.student_id) = ua.user_id
+                OR s.user_id = ua.user_id
+            WHERE COALESCE(sqa.quiz_id, qa.quiz_id) = %s
+              AND (qa.submit_time IS NOT NULL OR COALESCE(qa.is_submitted, 0) = 1)
             ORDER BY qa.submit_time DESC
         """
-        cursor.execute(sql, (quiz_id,))
+        cursor.execute(sql, (quiz_id, quiz_id))
         rows = cursor.fetchall() or []
 
         for r in rows:
+            try:
+                cursor.execute(
+                    "SELECT COUNT(*) AS cnt FROM violations WHERE attempt_id = %s",
+                    (r['attempt_id'],)
+                )
+                v_row = cursor.fetchone()
+                r['violation_count'] = int(v_row['cnt']) if v_row and v_row.get('cnt') else 0
+            except Exception:
+                r['violation_count'] = 0
+
+            if not r.get('total_marks'):
+                r['total_marks'] = 10
             if not r.get('violations_triggered'):
                 r['violations_triggered'] = 'None'
             if isinstance(r.get('submit_time'), (datetime, date)):
@@ -472,7 +492,7 @@ def get_quiz_results_table_endpoint(quiz_id):
 
         return jsonify(rows), 200
     except Exception as e:
-        print(f"Error fetching quiz results table: {e}")
+        traceback.print_exc()
         return jsonify({"message": f"Error fetching quiz results: {str(e)}"}), 500
     finally:
         cursor.close()
@@ -486,28 +506,41 @@ def get_quiz_pending_students_endpoint(quiz_id):
     cursor = conn.cursor(pymysql.cursors.DictCursor)
     try:
         sql = """
-            SELECT
-                s.id AS student_id,
-                COALESCE(s.enrollment_no, CAST(s.id AS CHAR)) AS enrollment_no,
-                COALESCE(s.f_name, '') AS f_name,
+            SELECT DISTINCT
+                sai.student_id AS student_id,
+                COALESCE(s.enrollment_no, CAST(sai.student_id AS CHAR)) AS enrollment_no,
+                COALESCE(s.f_name, ua.user_name, '') AS f_name,
                 COALESCE(s.l_name, '') AS l_name,
-                COALESCE(TRIM(CONCAT(COALESCE(s.f_name, ''), ' ', COALESCE(s.l_name, ''))), 'N/A') AS name,
-                COALESCE(s.email, 'N/A') AS email,
+                COALESCE(
+                    NULLIF(TRIM(CONCAT(COALESCE(s.f_name, ''), ' ', COALESCE(s.l_name, ''))), ''),
+                    ua.user_name,
+                    'Student'
+                ) AS name,
+                COALESCE(s.email, ua.email, 'N/A') AS email,
                 'Not Attempted' AS status
-            FROM student s
-            JOIN program_semester_division_batch_student psdbs ON s.id = psdbs.student_id
-            JOIN quiz_semester_course_division qscd ON psdbs.division_id = qscd.division_id AND psdbs.semester_id = qscd.semester_id
+            FROM student_academic_info sai
+            JOIN quiz_semester_course_division qscd
+                ON sai.semester_id = qscd.semester_id
+                AND sai.division_id = qscd.division_id
+            LEFT JOIN student s
+                ON sai.student_id = s.id OR sai.student_id = s.user_id
+            LEFT JOIN user_account ua
+                ON sai.student_id = ua.user_id OR s.user_id = ua.user_id
             WHERE qscd.quiz_id = %s
-              AND s.id NOT IN (
-                  SELECT sqa.student_id FROM student_quiz_attempt sqa WHERE sqa.quiz_id = %s
+              AND sai.student_id NOT IN (
+                  SELECT COALESCE(sqa.student_id, qa.student_id)
+                  FROM quiz_attempt qa
+                  LEFT JOIN student_quiz_attempt sqa ON qa.attempt_id = sqa.attempt_id
+                  WHERE COALESCE(sqa.quiz_id, qa.quiz_id) = %s
+                    AND COALESCE(sqa.student_id, qa.student_id) IS NOT NULL
               )
-            ORDER BY s.enrollment_no ASC
+            ORDER BY enrollment_no ASC
         """
         cursor.execute(sql, (quiz_id, quiz_id))
         rows = cursor.fetchall() or []
         return jsonify(rows), 200
     except Exception as e:
-        print(f"Error fetching pending students: {e}")
+        traceback.print_exc()
         return jsonify([]), 500
     finally:
         cursor.close()
@@ -536,10 +569,14 @@ def get_all_attempts():
         sql = """
             SELECT
                 qa.attempt_id AS id,
-                sqa.student_id AS studentId,
-                sqa.quiz_id AS quizId,
-                COALESCE(TRIM(CONCAT(COALESCE(s.f_name, ''), ' ', COALESCE(s.l_name, ''))), ua.user_name) AS studentName,
-                COALESCE(s.enrollment_no, CAST(sqa.student_id AS CHAR)) AS enrollmentNo,
+                COALESCE(sqa.student_id, qa.student_id) AS studentId,
+                COALESCE(sqa.quiz_id, qa.quiz_id) AS quizId,
+                COALESCE(
+                    NULLIF(TRIM(CONCAT(COALESCE(s.f_name, ''), ' ', COALESCE(s.l_name, ''))), ''),
+                    ua.user_name,
+                    CAST(COALESCE(sqa.student_id, qa.student_id) AS CHAR)
+                ) AS studentName,
+                COALESCE(s.enrollment_no, CAST(COALESCE(sqa.student_id, qa.student_id) AS CHAR)) AS enrollmentNo,
                 qa.total_score AS finalScore,
                 qa.submit_time AS submittedAt,
                 CASE WHEN qa.submit_time IS NOT NULL THEN 'SUBMITTED' ELSE 'IN_PROGRESS' END AS status,
@@ -547,9 +584,13 @@ def get_all_attempts():
                 0 AS violationCount,
                 'None' AS violationsTriggered
             FROM quiz_attempt qa
-            JOIN student_quiz_attempt sqa ON qa.attempt_id = sqa.attempt_id
-            LEFT JOIN student s ON sqa.student_id = s.id
-            LEFT JOIN user_account ua ON sqa.student_id = ua.user_id
+            LEFT JOIN student_quiz_attempt sqa ON qa.attempt_id = sqa.attempt_id
+            LEFT JOIN student s
+                ON COALESCE(sqa.student_id, qa.student_id) = s.id
+                OR COALESCE(sqa.student_id, qa.student_id) = s.user_id
+            LEFT JOIN user_account ua
+                ON COALESCE(sqa.student_id, qa.student_id) = ua.user_id
+                OR s.user_id = ua.user_id
             ORDER BY qa.start_time DESC
         """
         cursor.execute(sql)
