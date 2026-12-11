@@ -1,5 +1,14 @@
 typedef JsonMap = Map<String, dynamic>;
 
+DateTime? _parseScheduleDate(dynamic raw) {
+  if (raw == null) return null;
+  if (raw is DateTime) return raw;
+  final text = raw.toString().trim();
+  if (text.isEmpty) return null;
+  final normalized = text.contains('T') ? text : text.replaceFirst(' ', 'T');
+  return DateTime.tryParse(normalized);
+}
+
 class StudentProfile {
   final String id;
   final String name;
@@ -56,6 +65,8 @@ class AvailableQuizItem {
   final String windowText;
   final String dueDateText;
   final String status;
+  final DateTime? startTime;
+  final DateTime? endTime;
 
   AvailableQuizItem({
     required this.id,
@@ -68,11 +79,15 @@ class AvailableQuizItem {
     required this.windowText,
     required this.dueDateText,
     required this.status,
+    this.startTime,
+    this.endTime,
   });
 
   factory AvailableQuizItem.fromJson(Map<String, dynamic> json) {
     final startStr = json['start_time']?.toString() ?? '';
     final endStr = json['end_time']?.toString() ?? '';
+    final parsedStart = _parseScheduleDate(json['start_time']);
+    final parsedEnd = _parseScheduleDate(json['end_time']);
     final window = (startStr.isNotEmpty || endStr.isNotEmpty)
         ? '$startStr → $endStr'
         : 'Live Window';
@@ -93,6 +108,8 @@ class AvailableQuizItem {
       status: (json['computed_status'] ?? json['status'] ?? 'available')
           .toString()
           .toLowerCase(),
+      startTime: parsedStart,
+      endTime: parsedEnd,
     );
   }
 }

@@ -1,8 +1,8 @@
 import 'dart:ui';
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
-import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:flutter/services.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 
 enum ProctorIssue {
   none,
@@ -17,23 +17,25 @@ class ProctorFaceService {
       enableClassification: false,
       enableLandmarks: false,
       enableContours: false,
-      enableTracking: true,
-      performanceMode: FaceDetectorMode.fast,
-      minFaceSize: 0.15,
+      enableTracking: false,
+      performanceMode: FaceDetectorMode.accurate,
+      minFaceSize: 0.30,
     ),
   );
 
   int _noFaceStreak = 0;
   int _multiFaceStreak = 0;
   int _lookingAwayStreak = 0;
+  int _verifiedFaceStreak = 0;
 
   void resetStreaks() {
     _noFaceStreak = 0;
     _multiFaceStreak = 0;
     _lookingAwayStreak = 0;
+    _verifiedFaceStreak = 0;
   }
 
-  /// Checks if a single face is present and facing reasonably forward before starting the quiz.
+  /// Checks if a single clear, close-enough face is facing forward across consecutive frames.
   Future<String?> verifySingleFaceReady(
     CameraImage image,
     CameraDescription camera,
@@ -41,22 +43,53 @@ class ProctorFaceService {
   ) async {
     final inputImage =
         _inputImageFromCameraImage(image, camera, deviceOrientation);
-    if (inputImage == null) return null;
+    if (inputImage == null) {
+      _verifiedFaceStreak = 0;
+      return 'Preparing camera stream... Hold steady and face the camera.';
+    }
 
     final faces = await _detector.processImage(inputImage);
+    debugPrint(
+      'Verify -> planes: ${image.planes.length}, size: ${image.width}x${image.height}, faces: ${faces.length}',
+    );
+
     if (faces.isEmpty) {
+      _verifiedFaceStreak = 0;
       return 'No face detected. Position your face clearly in the camera.';
     }
     if (faces.length > 1) {
+      _verifiedFaceStreak = 0;
       return 'Multiple faces detected. Only you should be in frame.';
     }
 
     final face = faces.first;
+    final box = face.boundingBox;
+    final minExpectedWidth = image.width * 0.18;
+    final minExpectedHeight = image.height * 0.18;
+
+    debugPrint(
+      'Face box: $box, minExpected: ${minExpectedWidth.toStringAsFixed(1)}x${minExpectedHeight.toStringAsFixed(1)}, '
+      'yaw: ${face.headEulerAngleY}, pitch: ${face.headEulerAngleX}',
+    );
+
+    if (box.width < minExpectedWidth || box.height < minExpectedHeight) {
+      _verifiedFaceStreak = 0;
+      return 'Move closer to the camera so your face fills more of the frame.';
+    }
+
     final yaw = face.headEulerAngleY ?? 0.0;
     final pitch = face.headEulerAngleX ?? 0.0;
-    if (yaw.abs() > 25 || pitch.abs() > 25) {
+    if (yaw.abs() > 18 || pitch.abs() > 18) {
+      _verifiedFaceStreak = 0;
       return 'Please look straight at the screen to verify your face.';
     }
+
+    _verifiedFaceStreak += 1;
+    if (_verifiedFaceStreak < 3) {
+      return 'Verifying face... Hold still.';
+    }
+
+    _verifiedFaceStreak = 0;
     return null; // null means verified!
   }
 
@@ -98,8 +131,8 @@ class ProctorFaceService {
     _multiFaceStreak = 0;
 
     final face = faces.first;
-    final yaw = face.headEulerAngleY ?? 0.0; // left / right turn
-    final pitch = face.headEulerAngleX ?? 0.0; // up / down tilt
+    final yaw = face.headEulerAngleY ?? 0.0;
+    final pitch = face.headEulerAngleX ?? 0.0;
     final isLookingAway = yaw.abs() > 28 || pitch.abs() > 25;
 
     if (isLookingAway) {
@@ -120,11 +153,14 @@ class ProctorFaceService {
     CameraDescription camera,
     DeviceOrientation deviceOrientation,
   ) {
+    if (image.planes.isEmpty) return null;
+
     final sensorOrientation = camera.sensorOrientation;
-    InputImageRotation? rotation;
+    InputImageRotation rotation = InputImageRotation.rotation0deg;
 
     if (defaultTargetPlatform == TargetPlatform.iOS) {
-      rotation = InputImageRotationValue.fromRawValue(sensorOrientation);
+      rotation = InputImageRotationValue.fromRawValue(sensorOrientation) ??
+          InputImageRotation.rotation0deg;
     } else if (defaultTargetPlatform == TargetPlatform.android) {
       final orientations = {
         DeviceOrientation.portraitUp: 0,
@@ -136,13 +172,12 @@ class ProctorFaceService {
       final compensated = camera.lensDirection == CameraLensDirection.front
           ? (sensorOrientation + deg) % 360
           : (sensorOrientation - deg + 360) % 360;
-      rotation = InputImageRotationValue.fromRawValue(compensated);
+      rotation = InputImageRotationValue.fromRawValue(compensated) ??
+          InputImageRotation.rotation0deg;
     }
 
-    if (rotation == null || image.planes.isEmpty) return null;
-
-    // 1. iOS BGRA8888 single-plane format
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
+    if (defaultTargetPlatform == TargetPlatform.iOS &&
+        image.planes.length == 1) {
       final plane = image.planes.first;
       return InputImage.fromBytes(
         bytes: plane.bytes,
@@ -155,8 +190,8 @@ class ProctorFaceService {
       );
     }
 
-    // 2. Android native NV21 single-plane format
-    if (image.planes.length == 1) {
+    if (defaultTargetPlatform == TargetPlatform.android &&
+        image.planes.length == 1) {
       final plane = image.planes.first;
       return InputImage.fromBytes(
         bytes: plane.bytes,
@@ -169,7 +204,6 @@ class ProctorFaceService {
       );
     }
 
-    // 3. Android 3-plane YUV_420_888 -> packed NV21 conversion (fixes IllegalArgumentException)
     if (image.planes.length == 3) {
       final nv21Bytes = _yuv420ToNv21(image);
       return InputImage.fromBytes(
@@ -196,14 +230,12 @@ class ProctorFaceService {
     final nv21 = Uint8List(width * height * 3 ~/ 2);
     int offset = 0;
 
-    // Copy Y plane row by row (strips any row stride padding)
     for (int row = 0; row < height; row++) {
       final rowStart = row * yPlane.bytesPerRow;
       nv21.setRange(offset, offset + width, yPlane.bytes, rowStart);
       offset += width;
     }
 
-    // Interleave V and U planes into NV21 format (V first, then U)
     final uvHeight = height ~/ 2;
     final uvWidth = width ~/ 2;
     final uvPixelStride = uPlane.bytesPerPixel ?? 1;
