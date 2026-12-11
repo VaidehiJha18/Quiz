@@ -3,7 +3,6 @@ import '../services/auth_service.dart';
 import '../services/professor_service.dart';
 import 'login_screen.dart';
 import 'professor/prof_analytics_page.dart';
-import 'professor/prof_exam_paper_page.dart';
 import 'professor/prof_question_bank_page.dart';
 import 'professor/prof_quizzes_pages.dart';
 import 'professor/prof_results_page.dart';
@@ -211,19 +210,6 @@ class _ProfessorPortalScreenState extends State<ProfessorPortalScreen> {
                     buttonColor: const Color(0xFF635BFF),
                     onTap: () => _openPage(
                       ProfGenerateQuizPage(mappings: _mappings),
-                    ),
-                  ),
-                  _dashboardActionCard(
-                    icon: Icons.description_outlined,
-                    iconBg: const Color(0xFFEDE9FE),
-                    iconColor: const Color(0xFF635BFF),
-                    title: 'Generate Exam Paper',
-                    subtitle:
-                        'Build Mid-Sem (20M) and End-Sem (40M) papers, import docs, and view past papers.',
-                    buttonLabel: 'Generate Paper',
-                    buttonColor: const Color(0xFF635BFF),
-                    onTap: () => _openPage(
-                      ProfGenerateExamPaperPage(mappings: _mappings),
                     ),
                   ),
                   _dashboardActionCard(
@@ -483,13 +469,6 @@ class _ProfessorPortalScreenState extends State<ProfessorPortalScreen> {
                     'Generate Quiz',
                     () => _openPage(
                       ProfGenerateQuizPage(mappings: _mappings),
-                    ),
-                  ),
-                  _drawerNavTile(
-                    Icons.description_outlined,
-                    'Generate Exam Paper',
-                    () => _openPage(
-                      ProfGenerateExamPaperPage(mappings: _mappings),
                     ),
                   ),
                   _drawerNavTile(
