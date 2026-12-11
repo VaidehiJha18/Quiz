@@ -32,6 +32,7 @@ class StudentPortalScreen extends StatefulWidget {
 
 class _StudentPortalScreenState extends State<StudentPortalScreen> {
   late final StudentService _studentService;
+  Timer? _scheduleTimer;
   int _navIndex = 0;
   String _historyFilter = 'all';
 
@@ -65,7 +66,30 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
           email: '',
           division: '',
         );
+    _scheduleTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted || _loading || _error != null) return;
+      final now = DateTime.now();
+      final filtered =
+          _availableQuizzes.where((q) => !_isQuizExpired(q, now)).toList();
+      if (filtered.length != _availableQuizzes.length) {
+        setState(() {
+          _availableQuizzes = filtered;
+          _kpis = _studentService.computeKpis(
+            available: filtered,
+            history: _history,
+          );
+        });
+      } else if (_availableQuizzes.isNotEmpty) {
+        setState(() {});
+      }
+    });
     _loadPortalData();
+  }
+
+  @override
+  void dispose() {
+    _scheduleTimer?.cancel();
+    super.dispose();
   }
 
   bool _isSessionReplacedError(Object error) {
@@ -91,6 +115,43 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
     );
   }
 
+  bool _isQuizExpired(AvailableQuizItem quiz, DateTime now) {
+    final normalizedStatus = quiz.status.trim().toLowerCase();
+    if (normalizedStatus == 'expired' ||
+        normalizedStatus == 'closed' ||
+        normalizedStatus == 'ended' ||
+        normalizedStatus == 'completed') {
+      return true;
+    }
+    if (quiz.endTime != null && now.isAfter(quiz.endTime!)) {
+      return true;
+    }
+    return false;
+  }
+
+  bool _isQuizUpcoming(AvailableQuizItem quiz, DateTime now) {
+    if (_isQuizExpired(quiz, now)) return false;
+    if (quiz.startTime != null) {
+      return now.isBefore(quiz.startTime!);
+    }
+    return quiz.status.trim().toLowerCase() == 'upcoming';
+  }
+
+  bool _canStartQuizNow(AvailableQuizItem quiz, DateTime now) {
+    if (_isQuizExpired(quiz, now)) return false;
+    if (_isQuizUpcoming(quiz, now)) return false;
+    return true;
+  }
+
+  String _displayQuizStatus(AvailableQuizItem quiz, DateTime now) {
+    if (_isQuizUpcoming(quiz, now)) return 'UPCOMING';
+    final normalized = quiz.status.trim().toLowerCase();
+    if (normalized.isNotEmpty && normalized != 'upcoming') {
+      return quiz.status.toUpperCase();
+    }
+    return 'AVAILABLE';
+  }
+
   Future<void> _loadPortalData() async {
     setState(() {
       _loading = true;
@@ -103,14 +164,19 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
         _studentService.fetchQuizHistory(),
       ]);
 
-      final available = results[0] as List<AvailableQuizItem>;
+      final now = DateTime.now();
+      final rawAvailable = results[0] as List<AvailableQuizItem>;
+      final visibleAvailable =
+          rawAvailable.where((q) => !_isQuizExpired(q, now)).toList();
       final history = results[1] as List<StudentHistoryItem>;
-      final kpis =
-          _studentService.computeKpis(available: available, history: history);
+      final kpis = _studentService.computeKpis(
+        available: visibleAvailable,
+        history: history,
+      );
 
       if (!mounted) return;
       setState(() {
-        _availableQuizzes = available;
+        _availableQuizzes = visibleAvailable;
         _history = history;
         _kpis = kpis;
         _loading = false;
@@ -167,50 +233,6 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
     );
 
     _loadPortalData();
-  }
-
-  Future<void> _showJoinViaCodeDialog() async {
-    final controller = TextEditingController();
-    final submitted = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Join Quiz via Code / Link'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Paste a quiz token or link to start your exam directly.',
-              style: TextStyle(fontSize: 13, color: Colors.black54),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              decoration: const InputDecoration(
-                labelText: 'Quiz Token or URL',
-                hintText: 'e.g. fac0a6d4-71b or /student/take-quiz/...',
-                border: OutlineInputBorder(),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text),
-            child: const Text('Continue'),
-          ),
-        ],
-      ),
-    );
-
-    if (submitted != null && submitted.trim().isNotEmpty) {
-      await _openQuizByToken(submitted);
-    }
   }
 
   List<StudentHistoryItem> get _filteredHistory {
@@ -403,19 +425,14 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
   }
 
   Widget _buildAvailableQuizzesTab() {
+    final now = DateTime.now();
+    final visibleQuizzes =
+        _availableQuizzes.where((q) => !_isQuizExpired(q, now)).toList();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        OutlinedButton.icon(
-          onPressed: _showJoinViaCodeDialog,
-          icon: const Icon(Icons.link),
-          label: const Text('Join via Code / Link'),
-          style: OutlinedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-          ),
-        ),
-        const SizedBox(height: 14),
-        if (_availableQuizzes.isEmpty)
+        if (visibleQuizzes.isEmpty)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 32),
             child: Center(
@@ -426,8 +443,11 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
             ),
           )
         else
-          ..._availableQuizzes.map(
-            (quiz) => Card(
+          ...visibleQuizzes.map((quiz) {
+            final isUpcoming = _isQuizUpcoming(quiz, now);
+            final canStart = _canStartQuizNow(quiz, now);
+
+            return Card(
               margin: const EdgeInsets.only(bottom: 12),
               child: Padding(
                 padding: const EdgeInsets.all(14),
@@ -446,7 +466,7 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
                             ),
                           ),
                         ),
-                        Chip(label: Text(quiz.status.toUpperCase())),
+                        Chip(label: Text(_displayQuizStatus(quiz, now))),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -472,28 +492,38 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
                         color: Colors.amber.shade50,
                         borderRadius: BorderRadius.circular(8),
                       ),
-                      child: const Text(
-                        'Once you start, a timer runs continuously and proctoring/anti-cheat rules apply.',
-                        style: TextStyle(fontSize: 12),
+                      child: Text(
+                        isUpcoming
+                            ? 'This quiz has not started yet. The Start Quiz button will unlock during the scheduled window.'
+                            : 'Once you start, a timer runs continuously and proctoring/anti-cheat rules apply.',
+                        style: const TextStyle(fontSize: 12),
                       ),
                     ),
                     const SizedBox(height: 12),
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
-                        onPressed: () => _openQuizByToken(
-                          quiz.token,
-                          fallbackTitle: quiz.title,
+                        onPressed: canStart
+                            ? () => _openQuizByToken(
+                                  quiz.token,
+                                  fallbackTitle: quiz.title,
+                                )
+                            : null,
+                        icon: Icon(
+                          canStart ? Icons.play_arrow : Icons.schedule,
                         ),
-                        icon: const Icon(Icons.play_arrow),
-                        label: const Text('Start Quiz'),
+                        label: Text(
+                          canStart
+                              ? 'Start Quiz'
+                              : 'Upcoming (Starts in Window)',
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-            ),
-          ),
+            );
+          }),
       ],
     );
   }
