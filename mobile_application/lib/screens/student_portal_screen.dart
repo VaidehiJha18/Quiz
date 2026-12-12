@@ -1,3 +1,4 @@
+
 //vaidehi
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -31,6 +32,11 @@ class StudentPortalScreen extends StatefulWidget {
 }
 
 class _StudentPortalScreenState extends State<StudentPortalScreen> {
+  static const List<String> _monthNames = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
   late final StudentService _studentService;
   Timer? _scheduleTimer;
   int _navIndex = 0;
@@ -90,6 +96,55 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
   void dispose() {
     _scheduleTimer?.cancel();
     super.dispose();
+  }
+
+  String _formatTwelveHour(DateTime dt) {
+    final local = dt.toLocal();
+    final hour24 = local.hour;
+    final period = hour24 >= 12 ? 'PM' : 'AM';
+    final hour12 = hour24 % 12 == 0 ? 12 : hour24 % 12;
+    final minute = local.minute.toString().padLeft(2, '0');
+    return '$hour12:$minute $period';
+  }
+
+  String _formatShortDate(DateTime dt) {
+    final local = dt.toLocal();
+    final day = local.day.toString().padLeft(2, '0');
+    final month = _monthNames[local.month - 1];
+    return '$day $month ${local.year}';
+  }
+
+  String _formatScheduleDateLine(AvailableQuizItem quiz) {
+    final start = quiz.startTime;
+    final end = quiz.endTime;
+    if (start != null && end != null) {
+      final sameDay = start.year == end.year &&
+          start.month == end.month &&
+          start.day == end.day;
+      if (sameDay) {
+        return _formatShortDate(start);
+      }
+      return '${_formatShortDate(start)} – ${_formatShortDate(end)}';
+    }
+    if (start != null) return _formatShortDate(start);
+    return quiz.windowText;
+  }
+
+  String _formatScheduleTimeRangeLine(AvailableQuizItem quiz) {
+    final start = quiz.startTime;
+    final end = quiz.endTime;
+    if (start != null && end != null) {
+      return '${_formatTwelveHour(start)} – ${_formatTwelveHour(end)}';
+    }
+    return '';
+  }
+
+  String _formatDueLabel(AvailableQuizItem quiz) {
+    final end = quiz.endTime;
+    if (end != null) {
+      return 'Closes ${_formatTwelveHour(end)}';
+    }
+    return 'Due: ${quiz.dueDateText}';
   }
 
   bool _isSessionReplacedError(Object error) {
@@ -162,6 +217,7 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
       final results = await Future.wait<dynamic>([
         _studentService.fetchAvailableQuizzes(),
         _studentService.fetchQuizHistory(),
+        _studentService.fetchStudentProfile().catchError((_) => null),
       ]);
 
       final now = DateTime.now();
@@ -169,6 +225,7 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
       final visibleAvailable =
           rawAvailable.where((q) => !_isQuizExpired(q, now)).toList();
       final history = results[1] as List<StudentHistoryItem>;
+      final fetchedProfile = results[2] as StudentProfile?;
       final kpis = _studentService.computeKpis(
         available: visibleAvailable,
         history: history,
@@ -176,6 +233,9 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
 
       if (!mounted) return;
       setState(() {
+        if (fetchedProfile != null) {
+          _profile = fetchedProfile;
+        }
         _availableQuizzes = visibleAvailable;
         _history = history;
         _kpis = kpis;
@@ -456,6 +516,7 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
                   children: [
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(
                           child: Text(
@@ -466,23 +527,98 @@ class _StudentPortalScreenState extends State<StudentPortalScreen> {
                             ),
                           ),
                         ),
+                        const SizedBox(width: 8),
                         Chip(label: Text(_displayQuizStatus(quiz, now))),
                       ],
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      '${quiz.course} • Prof. ${quiz.professorName}',
+                      quiz.course,
+                      style: const TextStyle(
+                        color: Colors.black87,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Prof. ${quiz.professorName}',
                       style: const TextStyle(
                         color: Colors.black54,
                         fontSize: 13,
                       ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 8),
                     Text(
-                      '${quiz.questionCount} Questions • ${quiz.durationMinutes} mins • Window: ${quiz.windowText} • Due: ${quiz.dueDateText}',
+                      '${quiz.questionCount} Questions • ${quiz.durationMinutes} mins',
                       style: const TextStyle(
-                        fontSize: 12,
+                        fontSize: 12.5,
                         color: Colors.black87,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF3F4F6),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Padding(
+                            padding: EdgeInsets.only(top: 2),
+                            child: Icon(
+                              Icons.access_time,
+                              size: 16,
+                              color: Color(0xFF3F51B5),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  _formatScheduleDateLine(quiz),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.black54,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                if (_formatScheduleTimeRangeLine(quiz)
+                                    .isNotEmpty) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    _formatScheduleTimeRangeLine(quiz),
+                                    softWrap: false,
+                                    overflow: TextOverflow.fade,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.black87,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            _formatDueLabel(quiz),
+                            softWrap: false,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: Colors.black54,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(height: 10),
