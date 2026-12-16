@@ -761,3 +761,26 @@ def get_question_by_id(question_id):
     finally:
         cursor.close()
         conn.close()
+
+
+# 13. Get Divisions for Publish
+def get_divisions_for_publish(teacher_id, course_id):
+    """Fetches divisions assigned to this professor for a specific course."""
+    conn = get_db_connection()
+    cursor = conn.cursor(pymysql.cursors.DictCursor)
+    try:
+        sql = """
+            SELECT DISTINCT d.id, d.division
+            FROM division d
+            JOIN teacher_course_division tcd ON d.id = tcd.division_id
+            WHERE tcd.teacher_id = %s AND tcd.course_id = %s
+            ORDER BY d.division ASC
+        """
+        cursor.execute(sql, (teacher_id, course_id))
+        return cursor.fetchall() or []
+    except Exception as e:
+        print(f"Error fetching divisions for publish: {e}")
+        return []
+    finally:
+        cursor.close()
+        conn.close()
