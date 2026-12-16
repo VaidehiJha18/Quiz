@@ -1,13 +1,21 @@
 import React, { useState, useEffect } from 'react';
 import AdminSidebar from '../components/layout/AdminSidebar';
-import { getAdminSchools, getAdminPrograms, getAdminProgramSemesters, getAdminMappings } from '../api/apiService';
+import {
+  api,
+  getAdminSchools,
+  getAdminPrograms,
+  getAdminProgramSemesters,
+  getAdminMappings,
+  updateAdminUser,
+  deleteAdminUser,
+} from '../api/apiService';
 
 export default function ManageUsersPage() {
   const [users, setUsers] = useState([]);
   const [activeTab, setActiveTab] = useState('students'); // 'students', 'professors', or 'upload'
   const [search, setSearch] = useState('');
 
-  // Hierarchy filter states (Background Dashboard Filters)
+  // Hierarchy filter states
   const [schools, setSchools] = useState([]);
   const [branches, setBranches] = useState([]);
   const [semesters, setSemesters] = useState([]);
@@ -24,11 +32,22 @@ export default function ManageUsersPage() {
 
   // Upload Tab State
   const [uploadFile, setUploadFile] = useState(null);
-  const [targetSchool, setTargetSchool] = useState(''); 
-  const [targetProgram, setTargetProgram] = useState(''); 
-  const [targetSemester, setTargetSemester] = useState(''); 
+  const [targetSchool, setTargetSchool] = useState('');
+  const [targetProgram, setTargetProgram] = useState('');
+  const [targetSemester, setTargetSemester] = useState('');
   const [targetDivision, setTargetDivision] = useState('');
   const [targetBatch, setTargetBatch] = useState('');
+
+  // Edit Modal State
+  const [editingUser, setEditingUser] = useState(null);
+  const [editForm, setEditForm] = useState({
+    user_name: '',
+    email: '',
+    program_id: '',
+    sem_no: '',
+    division: '',
+  });
+  const [savingEdit, setSavingEdit] = useState(false);
 
   useEffect(() => {
     fetchFilterOptions();
@@ -36,7 +55,6 @@ export default function ManageUsersPage() {
 
   useEffect(() => {
     if (activeTab === 'students') {
-      // Fetch as soon as school, branch, and semester are chosen
       if (selectedSchool && selectedBranch && selectedSemester) {
         fetchUsers();
       } else {
@@ -49,52 +67,54 @@ export default function ManageUsersPage() {
 
   const fetchFilterOptions = async () => {
     try {
-      setSchools(await getAdminSchools() || []);
-      setBranches(await getAdminPrograms() || []);
-      setSemesters(await getAdminProgramSemesters() || []);
-      setMappings(await getAdminMappings() || []);
+      const [schoolsData, branchesData, semestersData, mappingsData] = await Promise.all([
+        getAdminSchools(),
+        getAdminPrograms(),
+        getAdminProgramSemesters(),
+        getAdminMappings(),
+      ]);
+      setSchools(Array.isArray(schoolsData) ? schoolsData : schoolsData?.schools || []);
+      setBranches(Array.isArray(branchesData) ? branchesData : branchesData?.programs || []);
+      setSemesters(Array.isArray(semestersData) ? semestersData : semestersData?.semesters || []);
+      setMappings(Array.isArray(mappingsData) ? mappingsData : mappingsData?.mappings || []);
     } catch (err) {
-      console.error("Error loading filter data:", err);
+      console.error('Error loading filter data:', err);
     }
   };
 
   const fetchUsers = async () => {
     try {
-      let url = '';
-      if (activeTab === 'students') {
-        url = `http://localhost:5000/api/admin/users?search=${encodeURIComponent(search)}&school=${selectedSchool}&branch=${selectedBranch}&semester=${selectedSemester}&division=${selectedDivision}`;
-      } else {
-        url = `http://localhost:5000/api/admin/users?search=${encodeURIComponent(search)}&school=${selectedProfSchool || 'All'}`;
-      }
+      const params =
+        activeTab === 'students'
+          ? {
+              search,
+              school: selectedSchool,
+              branch: selectedBranch,
+              semester: selectedSemester,
+              division: selectedDivision,
+            }
+          : {
+              search,
+              school: selectedProfSchool || 'All',
+            };
 
-      console.log("Firing API Request to URL:", url);
-
-      const response = await fetch(url, {
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
+      const response = await api.get('/api/admin/users', { params });
+      const data = response.data || {};
+      const filtered = (data.users || []).filter((u) => {
+        if (activeTab === 'students') return u.role_id === 1;
+        if (activeTab === 'professors') return u.role_id === 2;
+        return true;
       });
-      const data = await response.json();
-      
-      console.log("API Response Data Received:", data);
-
-      if (response.ok) {
-        const filtered = (data.users || []).filter(u => {
-          if (activeTab === 'students') return u.role_id === 1;
-          if (activeTab === 'professors') return u.role_id === 2;
-          return true;
-        });
-        setUsers(filtered);
-      } else {
-        console.error("Server returned error status:", response.status);
-      }
+      setUsers(filtered);
     } catch (err) {
-      console.error("Network or parsing error fetching users:", err);
+      console.error('Error fetching users:', err);
     }
   };
 
   const handleUploadSubmit = async (e) => {
     e.preventDefault();
     if (!uploadFile || !targetProgram || !targetSemester || !targetDivision || !targetBatch) {
-      alert("Please provide all target academic context fields and select a spreadsheet file.");
+      alert('Please provide all target academic context fields and select a spreadsheet file.');
       return;
     }
 
@@ -106,75 +126,92 @@ export default function ManageUsersPage() {
     formData.append('batch_id', targetBatch);
 
     try {
-      const response = await fetch('http://localhost:5000/api/admin/users/upload', {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` },
-        body: formData
+      const response = await api.post('/api/admin/users/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
       });
-      const result = await response.json();
-      if (response.ok) {
-        alert(result.message || "Roster successfully uploaded!");
-        setUploadFile(null);
-        setTargetSchool('');
-        setTargetProgram('');
-        setTargetSemester('');
-        setTargetDivision('');
-        setTargetBatch('');
-        setActiveTab('students');
-        fetchUsers();
-      } else {
-        alert(result.error || "Upload failed");
-      }
+      const result = response.data || {};
+      alert(result.message || 'Roster successfully uploaded!');
+      setUploadFile(null);
+      setTargetSchool('');
+      setTargetProgram('');
+      setTargetSemester('');
+      setTargetDivision('');
+      setTargetBatch('');
+      setActiveTab('students');
+      fetchUsers();
     } catch (err) {
-      alert("Error uploading file: " + err.message);
+      alert(err.response?.data?.error || 'Error uploading file: ' + err.message);
+    }
+  };
+
+  const openEditModal = (user) => {
+    setEditingUser(user);
+    setEditForm({
+      user_name: user.user_name || '',
+      email: user.email || '',
+      program_id: user.program_id || '',
+      sem_no: user.sem_no || '',
+      division: user.division || '',
+    });
+  };
+
+  const handleEditSubmit = async (e) => {
+    e.preventDefault();
+    if (!editingUser) return;
+    setSavingEdit(true);
+    try {
+      await updateAdminUser(editingUser.user_id, editForm);
+      setEditingUser(null);
+      fetchUsers();
+    } catch (err) {
+      alert(err.response?.data?.error || 'Failed to update user.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
   const handleDeleteUser = async (userId) => {
-    if (window.confirm("Are you sure you want to delete this user?")) {
+    if (window.confirm('Are you sure you want to delete this user?')) {
       try {
-        const response = await fetch(`http://localhost:5000/api/admin/users/${userId}`, {
-          method: 'DELETE',
-          headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-        });
-        if (response.ok) {
-          fetchUsers();
-        } else {
-          alert("Failed to delete user.");
-        }
+        await deleteAdminUser(userId);
+        fetchUsers();
       } catch (err) {
-        alert("Error: " + err.message);
+        alert('Failed to delete user.');
       }
     }
   };
 
   // Dashboard filter cascading lists
-  const availableBranches = branches.filter(b => b.school_id === parseInt(selectedSchool || 0));
-  const availableSemesters = semesters.filter(s => s.program_id === parseInt(selectedBranch || 0));
-  
+  const availableBranches = branches.filter((b) => b.school_id === parseInt(selectedSchool || 0, 10));
+  const availableSemesters = semesters.filter((s) => s.program_id === parseInt(selectedBranch || 0, 10));
+
+  const matchedSemesterObj = availableSemesters.find(
+    (s) => String(s.sem_no) === String(selectedSemester) || String(s.semester_id) === String(selectedSemester)
+  );
+  const resolvedSemesterId = matchedSemesterObj?.semester_id ?? parseInt(selectedSemester || 0, 10);
+
   // Dynamic divisions mapped for the selected program and semester
-  const availableDivisions = mappings.filter(m => 
-    m.program_id === parseInt(selectedBranch || 0) && 
-    m.semester_id === parseInt(selectedSemester || 0)
+  const availableDivisions = mappings.filter(
+    (m) =>
+      m.program_id === parseInt(selectedBranch || 0, 10) &&
+      m.semester_id === resolvedSemesterId
   );
 
-  // Upload card cascading lists
-  const modalAvailableBranches = branches.filter(b => b.school_id === parseInt(targetSchool || 0));
-  const modalAvailableSemesters = semesters.filter(s => s.program_id === parseInt(targetProgram || 0));
+  // Upload tab cascading lists
+  const modalAvailableBranches = branches.filter((b) => b.school_id === parseInt(targetSchool || 0, 10));
+  const modalAvailableSemesters = semesters.filter((s) => s.program_id === parseInt(targetProgram || 0, 10));
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: '#f4f6f9', overflow: 'hidden' }}>
       <AdminSidebar />
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100vh', overflowY: 'auto' }}>
-        
         {/* Top Header */}
         <div style={{ height: '65px', backgroundColor: 'white', borderBottom: '1px solid #e0e0e0', display: 'flex', alignItems: 'center', padding: '0 30px', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }}>
           <h3 style={{ margin: 0, color: '#4a3b69', fontWeight: '600' }}>User & Roster Directory</h3>
         </div>
 
         <div style={{ padding: '40px', maxWidth: '1280px', width: '100%', boxSizing: 'border-box' }}>
-          
           <div style={{ marginBottom: '25px' }}>
             <h1 style={{ color: '#2c3e50', fontSize: '26px', margin: '0 0 8px 0' }}>Enterprise User Directory</h1>
             <p style={{ color: '#6c757d', fontSize: '14px', margin: 0 }}>Manage institutional accounts, sequential hierarchy filters, and hierarchical bulk spreadsheets.</p>
@@ -182,8 +219,7 @@ export default function ManageUsersPage() {
 
           {/* Sub-Navigation Switcher Cards */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '20px', marginBottom: '30px' }}>
-            
-            <div 
+            <div
               onClick={() => setActiveTab('students')}
               style={{
                 backgroundColor: activeTab === 'students' ? '#4a3b69' : 'white',
@@ -203,7 +239,7 @@ export default function ManageUsersPage() {
               </div>
             </div>
 
-            <div 
+            <div
               onClick={() => setActiveTab('professors')}
               style={{
                 backgroundColor: activeTab === 'professors' ? '#4a3b69' : 'white',
@@ -223,7 +259,7 @@ export default function ManageUsersPage() {
               </div>
             </div>
 
-            <div 
+            <div
               onClick={() => setActiveTab('upload')}
               style={{
                 backgroundColor: activeTab === 'upload' ? '#4a3b69' : 'white',
@@ -242,75 +278,73 @@ export default function ManageUsersPage() {
                 <p style={{ margin: 0, fontSize: '12px', opacity: 0.8 }}>Import batch rosters via spreadsheets</p>
               </div>
             </div>
-
           </div>
 
           {/* --- MAIN CONTENT CONTAINER --- */}
           <div style={{ backgroundColor: 'white', padding: '30px', borderRadius: '16px', boxShadow: '0 4px 12px rgba(0,0,0,0.04)', border: '1px solid #eaeaea' }}>
-            
             {activeTab !== 'upload' ? (
               <div>
                 {/* Student Cascading Filter Bar */}
                 {activeTab === 'students' && (
                   <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr 1fr', gap: '15px', marginBottom: '25px' }}>
-                    <input 
-                      type="text" 
-                      placeholder="Search name or email..." 
+                    <input
+                      type="text"
+                      placeholder="Search name or email..."
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                       style={{ padding: '12px 14px', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '14px' }}
                     />
-                    
-                    <select 
-                      value={selectedSchool} 
+
+                    <select
+                      value={selectedSchool}
                       onChange={(e) => {
                         setSelectedSchool(e.target.value);
                         setSelectedBranch('');
                         setSelectedSemester('');
                         setSelectedDivision('');
-                      }} 
+                      }}
                       style={{ padding: '12px', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '14px', backgroundColor: '#fff' }}
                     >
                       <option value="">1. Select School...</option>
-                      {schools.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                      {schools.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                     </select>
 
-                    <select 
-                      value={selectedBranch} 
+                    <select
+                      value={selectedBranch}
                       onChange={(e) => {
                         setSelectedBranch(e.target.value);
                         setSelectedSemester('');
                         setSelectedDivision('');
-                      }} 
+                      }}
                       disabled={!selectedSchool}
                       style={{ padding: '12px', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '14px', backgroundColor: !selectedSchool ? '#f8f9fa' : '#fff' }}
                     >
                       <option value="">2. Select Branch...</option>
-                      {availableBranches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                      {availableBranches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                     </select>
 
-                    <select 
-                      value={selectedSemester} 
+                    <select
+                      value={selectedSemester}
                       onChange={(e) => {
                         setSelectedSemester(e.target.value);
                         setSelectedDivision('');
-                      }} 
+                      }}
                       disabled={!selectedBranch}
                       style={{ padding: '12px', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '14px', backgroundColor: !selectedBranch ? '#f8f9fa' : '#fff' }}
                     >
                       <option value="">3. Select Semester...</option>
-                      {availableSemesters.map(s => <option key={s.semester_id} value={s.sem_no}>Semester {s.sem_no}</option>)}
+                      {availableSemesters.map((s) => <option key={s.semester_id} value={s.sem_no}>Semester {s.sem_no}</option>)}
                     </select>
 
                     {/* Dynamic Division Dropdown populated from database mappings */}
-                    <select 
-                      value={selectedDivision} 
-                      onChange={(e) => setSelectedDivision(e.target.value)} 
+                    <select
+                      value={selectedDivision}
+                      onChange={(e) => setSelectedDivision(e.target.value)}
                       disabled={!selectedSemester}
                       style={{ padding: '12px', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '14px', backgroundColor: !selectedSemester ? '#f8f9fa' : '#fff' }}
                     >
                       <option value="">4. Select Div (Optional)...</option>
-                      {availableDivisions.map(d => (
+                      {availableDivisions.map((d) => (
                         <option key={d.division_id || d.division} value={d.division}>
                           Division {d.division}
                         </option>
@@ -322,20 +356,20 @@ export default function ManageUsersPage() {
                 {/* Professor Filter Bar */}
                 {activeTab === 'professors' && (
                   <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '15px', marginBottom: '25px' }}>
-                    <input 
-                      type="text" 
-                      placeholder="Search faculty by name or email..." 
+                    <input
+                      type="text"
+                      placeholder="Search faculty by name or email..."
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                       style={{ padding: '12px 14px', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '14px' }}
                     />
-                    <select 
-                      value={selectedProfSchool} 
-                      onChange={(e) => setSelectedProfSchool(e.target.value)} 
+                    <select
+                      value={selectedProfSchool}
+                      onChange={(e) => setSelectedProfSchool(e.target.value)}
                       style={{ padding: '12px', borderRadius: '8px', border: '1px solid #ced4da', fontSize: '14px', backgroundColor: '#fff' }}
                     >
                       <option value="">Filter by School (All)...</option>
-                      {schools.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                      {schools.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                     </select>
                   </div>
                 )}
@@ -373,7 +407,7 @@ export default function ManageUsersPage() {
                           </td>
                         </tr>
                       ) : (
-                        users.map(u => (
+                        users.map((u) => (
                           <tr key={u.user_id} style={{ borderBottom: '1px solid #f1f3f5' }}>
                             <td style={{ padding: '15px 20px', color: '#adb5bd' }}>#{u.user_id}</td>
                             <td style={{ padding: '15px 20px', fontWeight: '500', color: '#212529' }}>{u.user_name}</td>
@@ -390,8 +424,16 @@ export default function ManageUsersPage() {
                                 <td style={{ padding: '15px 20px', color: '#495057' }}>{u.division || 'N/A'}</td>
                               </>
                             )}
-                            <td style={{ padding: '15px 20px', textAlign: 'center' }}>
-                              <button 
+                            <td style={{ padding: '15px 20px', textAlign: 'center', whiteSpace: 'nowrap' }}>
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(u)}
+                                style={{ color: '#4a3b69', background: 'none', border: 'none', cursor: 'pointer', fontWeight: '600', fontSize: '13px', marginRight: '12px' }}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => handleDeleteUser(u.user_id)}
                                 style={{ color: '#fa5252', background: 'none', border: 'none', cursor: 'pointer', fontWeight: '600', fontSize: '13px' }}
                               >
@@ -413,57 +455,56 @@ export default function ManageUsersPage() {
                   <h3 style={{ marginTop: 0, color: '#4a3b69', fontSize: '20px' }}>Hierarchical Bulk Roster Upload</h3>
                   <p style={{ fontSize: '13px', color: '#666' }}>Follow the institutional hierarchy before uploading your spreadsheet (CSV/Excel).</p>
                 </div>
-                
+
                 <form onSubmit={handleUploadSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
-                  
                   {/* 1. Target School */}
                   <div>
                     <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#495057' }}>1. Target School</label>
-                    <select 
-                      value={targetSchool} 
+                    <select
+                      value={targetSchool}
                       onChange={(e) => {
                         setTargetSchool(e.target.value);
                         setTargetProgram('');
                         setTargetSemester('');
-                      }} 
-                      style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #ced4da', marginTop: '5px', backgroundColor: '#fff', boxSizing: 'border-box' }} 
+                      }}
+                      style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #ced4da', marginTop: '5px', backgroundColor: '#fff', boxSizing: 'border-box' }}
                       required
                     >
                       <option value="">Select School...</option>
-                      {schools.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                      {schools.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                     </select>
                   </div>
 
                   {/* 2. Target Branch / Program */}
                   <div>
                     <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#495057' }}>2. Target Branch / Program</label>
-                    <select 
-                      value={targetProgram} 
+                    <select
+                      value={targetProgram}
                       onChange={(e) => {
                         setTargetProgram(e.target.value);
                         setTargetSemester('');
-                      }} 
+                      }}
                       disabled={!targetSchool}
-                      style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #ced4da', marginTop: '5px', backgroundColor: !targetSchool ? '#f8f9fa' : '#fff', boxSizing: 'border-box' }} 
+                      style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #ced4da', marginTop: '5px', backgroundColor: !targetSchool ? '#f8f9fa' : '#fff', boxSizing: 'border-box' }}
                       required
                     >
                       <option value="">Select Branch...</option>
-                      {modalAvailableBranches.map(b => <option key={b.id} value={b.id}>{b.name}</option>)}
+                      {modalAvailableBranches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
                     </select>
                   </div>
 
                   {/* 3. Target Semester */}
                   <div>
                     <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#495057' }}>3. Target Semester</label>
-                    <select 
-                      value={targetSemester} 
-                      onChange={(e) => setTargetSemester(e.target.value)} 
+                    <select
+                      value={targetSemester}
+                      onChange={(e) => setTargetSemester(e.target.value)}
                       disabled={!targetProgram}
-                      style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #ced4da', marginTop: '5px', backgroundColor: !targetProgram ? '#f8f9fa' : '#fff', boxSizing: 'border-box' }} 
+                      style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #ced4da', marginTop: '5px', backgroundColor: !targetProgram ? '#f8f9fa' : '#fff', boxSizing: 'border-box' }}
                       required
                     >
                       <option value="">Select Semester ID...</option>
-                      {modalAvailableSemesters.map(s => <option key={s.semester_id} value={s.semester_id}>Semester {s.sem_no}</option>)}
+                      {modalAvailableSemesters.map((s) => <option key={s.semester_id} value={s.semester_id}>Semester {s.sem_no}</option>)}
                     </select>
                   </div>
 
@@ -492,11 +533,83 @@ export default function ManageUsersPage() {
                 </form>
               </div>
             )}
-
           </div>
-
         </div>
       </div>
+
+      {/* Edit User Modal */}
+      {editingUser && (
+        <div style={{ position: 'fixed', top: 0, left: 0, width: '100%', height: '100%', backgroundColor: 'rgba(0,0,0,0.45)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 }}>
+          <div style={{ backgroundColor: 'white', padding: '28px', borderRadius: '14px', width: '440px', boxShadow: '0 10px 25px rgba(0,0,0,0.15)' }}>
+            <h3 style={{ marginTop: 0, color: '#4a3b69' }}>Edit User (#{editingUser.user_id})</h3>
+            <form onSubmit={handleEditSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div>
+                <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#495057' }}>Name</label>
+                <input
+                  type="text"
+                  value={editForm.user_name}
+                  onChange={(e) => setEditForm({ ...editForm, user_name: e.target.value })}
+                  style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #ced4da', marginTop: '4px', boxSizing: 'border-box' }}
+                  required
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#495057' }}>Email</label>
+                <input
+                  type="email"
+                  value={editForm.email}
+                  onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
+                  style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #ced4da', marginTop: '4px', boxSizing: 'border-box' }}
+                  required
+                />
+              </div>
+              {editingUser.role_id === 1 && (
+                <>
+                  <div>
+                    <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#495057' }}>Branch / Program</label>
+                    <select
+                      value={editForm.program_id}
+                      onChange={(e) => setEditForm({ ...editForm, program_id: e.target.value })}
+                      style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #ced4da', marginTop: '4px', backgroundColor: '#fff', boxSizing: 'border-box' }}
+                    >
+                      <option value="">Select Program...</option>
+                      {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                    </select>
+                  </div>
+                  <div style={{ display: 'flex', gap: '12px' }}>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#495057' }}>Semester</label>
+                      <input
+                        type="number"
+                        value={editForm.sem_no}
+                        onChange={(e) => setEditForm({ ...editForm, sem_no: e.target.value })}
+                        style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #ced4da', marginTop: '4px', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                    <div style={{ flex: 1 }}>
+                      <label style={{ fontSize: '12px', fontWeight: 'bold', color: '#495057' }}>Division</label>
+                      <input
+                        type="text"
+                        value={editForm.division}
+                        onChange={(e) => setEditForm({ ...editForm, division: e.target.value })}
+                        style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #ced4da', marginTop: '4px', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
+                <button type="button" onClick={() => setEditingUser(null)} style={{ padding: '10px 18px', backgroundColor: '#e9ecef', color: '#495057', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: '600' }}>
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingEdit} style={{ padding: '10px 20px', backgroundColor: '#4a3b69', color: 'white', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold' }}>
+                  {savingEdit ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

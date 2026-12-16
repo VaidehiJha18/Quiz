@@ -1,3 +1,4 @@
+
 //vaidehi
 import 'dart:async';
 import 'dart:convert';
@@ -29,7 +30,8 @@ class StudentService {
       if (decoded is Map && decoded['message'] != null) {
         final msg = decoded['message'].toString().trim();
         if (msg.isNotEmpty) {
-          detail = res.statusCode == 401 ? '$msg (401)' : '$msg (${res.statusCode})';
+          detail =
+              res.statusCode == 401 ? '$msg (401)' : '$msg (${res.statusCode})';
         }
       }
     } catch (_) {}
@@ -45,6 +47,20 @@ class StudentService {
           .lastWhere((s) => s.isNotEmpty, orElse: () => trimmed);
     }
     return trimmed;
+  }
+
+  Future<StudentProfile?> fetchStudentProfile() async {
+    final headers = await _headers();
+    final res = await http.get(
+      Uri.parse('${ApiConfig.baseUrl}/auth/profile'),
+      headers: headers,
+    );
+    if (res.statusCode != 200) {
+      return null;
+    }
+    final decoded = jsonDecode(res.body);
+    if (decoded is! Map) return null;
+    return StudentProfile.fromJson(Map<String, dynamic>.from(decoded));
   }
 
   Future<List<AvailableQuizItem>> fetchAvailableQuizzes() async {

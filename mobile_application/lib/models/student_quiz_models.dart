@@ -1,3 +1,4 @@
+
 typedef JsonMap = Map<String, dynamic>;
 
 DateTime? _parseScheduleDate(dynamic raw) {
@@ -28,12 +29,20 @@ class StudentProfile {
     final first = (json['f_name'] ?? '').toString().trim();
     final last = (json['l_name'] ?? '').toString().trim();
     final fullName =
-        (json['user_name'] ?? json['name'] ?? '$first $last').toString().trim();
+        (json['user_name'] ?? json['username'] ?? json['name'] ?? '$first $last')
+            .toString()
+            .trim();
+    final resolvedId =
+        (json['id'] ?? json['user_id'] ?? json['student_id'] ?? '').toString();
+    final rawEnrollment =
+        (json['enrollment_no'] ?? json['enrollmentNo'] ?? '').toString().trim();
+
     return StudentProfile(
-      id: (json['id'] ?? json['user_id'] ?? json['student_id'] ?? '').toString(),
+      id: resolvedId,
       name: fullName.isEmpty ? 'Student' : fullName,
-      enrollmentNo:
-          (json['enrollment_no'] ?? json['enrollmentNo'] ?? 'N/A').toString(),
+      enrollmentNo: rawEnrollment.isNotEmpty
+          ? rawEnrollment
+          : (resolvedId.isNotEmpty ? resolvedId : 'N/A'),
       email: (json['email'] ?? '').toString(),
       division: (json['division'] ?? json['div'] ?? '').toString(),
     );
