@@ -1606,17 +1606,110 @@ def get_student_course_history(student_id, course_id):
         cursor.close()
         conn.close()
 
-
-def update_attempt_grade(attempt_id, new_score):
+def get_student_attempt_details(attempt_id):
+    """Fetches detailed summary and per-question option breakdown formatted for QuizResult.js."""
     conn = get_db_connection()
-    cursor = conn.cursor()
+    cursor = conn.cursor(pymysql.cursors.DictCursor)
     try:
-        cursor.execute("UPDATE quiz_attempt SET total_score = %s WHERE attempt_id = %s", (new_score, attempt_id))
-        conn.commit()
-        return True
+        # 1. Fetch quiz metadata & score
+        sql_meta = """
+            SELECT 
+                qa.attempt_id,
+                qa.start_time,
+                qa.submit_time,
+                qa.total_score,
+                qa.attempt_status,
+                qa.is_published,
+                qa.is_submitted,
+                sqa.student_id,
+                sqa.quiz_id,
+                q.quiz_title,
+                q.course,
+                COALESCE(q.total_questions, 10) AS total_marks,
+                COALESCE(s.enrollment_no, CAST(sqa.student_id AS CHAR)) AS enrollment_no,
+                COALESCE(TRIM(CONCAT(COALESCE(s.f_name, ''), ' ', COALESCE(s.l_name, ''))), ua.user_name) AS student_name
+            FROM quiz_attempt qa
+            JOIN student_quiz_attempt sqa ON qa.attempt_id = sqa.attempt_id
+            JOIN quizzes q ON sqa.quiz_id = q.id
+            LEFT JOIN student s ON sqa.student_id = s.id
+            LEFT JOIN user_account ua ON sqa.student_id = ua.user_id
+            WHERE qa.attempt_id = %s
+            LIMIT 1
+        """
+        cursor.execute(sql_meta, (attempt_id,))
+        meta = cursor.fetchone()
+
+        if not meta:
+            return None
+
+        if meta.get('start_time'):
+            meta['start_time'] = meta['start_time'].isoformat()
+        if meta.get('submit_time'):
+            meta['submit_time'] = meta['submit_time'].isoformat()
+        meta['total_score'] = float(meta['total_score']) if meta.get('total_score') is not None else 0.0
+
+        # 2. Fetch all questions & options for this attempt from attempt_response + answer_map
+        sql_questions = """
+            SELECT 
+                ar.question_id,
+                ar.selected_option_id,
+                ar.marks_awarded,
+                qb.question_txt,
+                qb.unit,
+                COALESCE(qb.marks, 1) AS marks,
+                am.id AS option_id,
+                am.option_text,
+                am.is_correct
+            FROM attempt_response ar
+            JOIN question_bank qb ON ar.question_id = qb.id
+            LEFT JOIN answer_map am ON qb.id = am.question_id
+            WHERE ar.attempt_id = %s
+            ORDER BY ar.question_id ASC, am.id ASC
+        """
+        cursor.execute(sql_questions, (attempt_id,))
+        rows = cursor.fetchall() or []
+
+        questions_map = {}
+        for r in rows:
+            qid = r['question_id']
+            if qid not in questions_map:
+                questions_map[qid] = {
+                    "question_id": qid,
+                    "question_txt": r['question_txt'],
+                    "unit": r['unit'],
+                    "marks": int(r['marks'] or 1),
+                    "marks_awarded": float(r['marks_awarded']) if r.get('marks_awarded') is not None else 0.0,
+                    "selected_option_id": r['selected_option_id'],
+                    "options": []
+                }
+
+            if r.get('option_id') is not None:
+                is_selected = str(r['option_id']) == str(r['selected_option_id'])
+                is_correct = r.get('is_correct') == 1
+
+                if is_selected and is_correct:
+                    status = "correct"
+                elif is_selected and not is_correct:
+                    status = "wrong"
+                elif not is_selected and is_correct:
+                    status = "missed"
+                else:
+                    status = ""
+
+                questions_map[qid]["options"].append({
+                    "id": r['option_id'],
+                    "text": r['option_text'],
+                    "is_correct": bool(is_correct),
+                    "status": status
+                })
+
+        return {
+            "meta": meta,
+            "questions": list(questions_map.values())
+        }
     except Exception as e:
-        print(f"Error updating grade: {e}")
-        return False
+        print(f"Error fetching student attempt details: {e}")
+        return None
     finally:
         cursor.close()
         conn.close()
