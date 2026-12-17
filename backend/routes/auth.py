@@ -327,13 +327,11 @@ def login():
         user_id = master_id if master_id else account_user_id
         role = (getattr(user, 'role', 'student') or 'student').lower()
 
-        # Strict One Session Per User (Students only — no switching allowed)
-        if role == 'student' and _has_other_active_session(account_user_id, device_id):
-            return jsonify({
-                "code": "ACTIVE_SESSION_EXISTS",
-                "message": "You are already logged in on another device. Please log out from that device first."
-            }), 403
-
+        # Single-Device Session (Force-Overwrite — Zero Lockouts):
+        # Instead of blocking login with 403 when a stale token exists, overwrite
+        # active_login_token and active_device_id with a fresh session token.
+        # Because verify_single_device_session() checks this token on every request,
+        # the previous device is automatically invalidated on its next API call.
         client_ip = _get_client_ip()
         login_token = _set_active_device_session(account_user_id, device_id, client_ip)
 

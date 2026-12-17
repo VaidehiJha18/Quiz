@@ -681,23 +681,6 @@ def get_student_course_history_endpoint():
         return jsonify([]), 200
 
 
-@professor_bp.route('/override-grade', methods=['POST'])
-@professor_required
-def override_student_grade():
-    data = request.get_json() or {}
-    attempt_id = data.get('attempt_id')
-    new_score = data.get('new_score')
-    if attempt_id is None or new_score is None:
-        return jsonify({"message": "Attempt ID and New Score are required"}), 400
-    try:
-        success = quiz_service.update_attempt_grade(int(attempt_id), float(new_score))
-        if success:
-            return jsonify({"message": "Grade updated successfully"}), 200
-        return jsonify({"message": "Failed to update grade"}), 400
-    except Exception as e:
-        return jsonify({"message": f"Error updating grade: {str(e)}"}), 500
-
-
 # -------------------------------------------------------------------------
 # 6. EXAM PAPER GENERATION (PHASE 2)
 # -------------------------------------------------------------------------

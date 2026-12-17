@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api, fetchCourseRoster, fetchStudentHistory, overrideStudentGrade } from '../api/apiService';
+import { api, fetchCourseRoster, fetchStudentHistory } from '../api/apiService';
 import './ManageStudentsPage.css';
 
 const safeToFixed = (val, digits = 2) => {
@@ -26,10 +26,6 @@ const ManageStudentsPage = () => {
     const [studentHistory, setStudentHistory] = useState([]);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [modalLoading, setModalLoading] = useState(false);
-
-    // Manual Grade Override State
-    const [editingAttemptId, setEditingAttemptId] = useState(null);
-    const [tempScore, setTempScore] = useState('');
 
     // Fetch courses with divisions on mount
     useEffect(() => {
@@ -115,9 +111,13 @@ const ManageStudentsPage = () => {
 
     const loadStudentHistory = async (studentId) => {
         setModalLoading(true);
+        setStudentHistory([]);
         try {
             const res = await fetchStudentHistory(studentId, selectedCourseId);
-            setStudentHistory(res.data || []);
+            const data = Array.isArray(res.data)
+                ? res.data
+                : (res.data?.history || []);
+            setStudentHistory(data);
         } catch (error) {
             console.error('Failed to load history', error);
             setStudentHistory([]);
@@ -137,27 +137,6 @@ const ManageStudentsPage = () => {
                 return <span className="status-badge status-support">Needs Support</span>;
             default:
                 return <span className="status-badge status-na">Not Attempted</span>;
-        }
-    };
-
-    // Grade Override Handlers
-    const handleEditClick = (attemptId, currentScore) => {
-        setEditingAttemptId(attemptId);
-        setTempScore(currentScore !== null && currentScore !== undefined ? currentScore : '');
-    };
-
-    const handleSaveScore = async (attemptId) => {
-        try {
-            await overrideStudentGrade(attemptId, parseFloat(tempScore));
-            setEditingAttemptId(null);
-            if (selectedStudent) {
-                loadStudentHistory(selectedStudent.student_id);
-            }
-            if (selectedCourseId && selectedDivisionId) {
-                loadRoster(selectedCourseId, selectedDivisionId);
-            }
-        } catch (error) {
-            alert('Failed to update score. Please try again.');
         }
     };
 
@@ -248,7 +227,6 @@ const ManageStudentsPage = () => {
                                     <th>Quizzes Attempted</th>
                                     <th>Course Avg</th>
                                     <th>Status</th>
-                                    <th style={{ textAlign: 'center', width: '80px' }}>Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -258,7 +236,7 @@ const ManageStudentsPage = () => {
                                             {student.enrollment_no || 'N/A'}
                                         </td>
                                         <td>
-                                            <button 
+                                            <button
                                                 className="btn-student-name"
                                                 onClick={() => handleStudentClick(student)}
                                             >
@@ -276,20 +254,11 @@ const ManageStudentsPage = () => {
                                         <td>
                                             {getStatusBadge(student.status)}
                                         </td>
-                                        <td style={{ textAlign: 'center' }}>
-                                            <button 
-                                                className="btn-dots" 
-                                                title="Actions"
-                                                onClick={() => handleStudentClick(student)}
-                                            >
-                                                <span>&#x22EE;</span>
-                                            </button>
-                                        </td>
                                     </tr>
                                 ))}
                                 {filteredStudents.length === 0 && (
                                     <tr>
-                                        <td colSpan="6" className="empty-state">
+                                        <td colSpan="5" className="empty-state">
                                             {searchTerm ? 'No students matching your search query.' : 'No students found in this division.'}
                                         </td>
                                     </tr>
@@ -307,11 +276,13 @@ const ManageStudentsPage = () => {
                         <div className="modal-header">
                             <div>
                                 <h3>{selectedStudent?.student_name}</h3>
-                                <p className="modal-sub">Enrollment: {selectedStudent?.enrollment_no} {selectedStudent?.email ? `| ${selectedStudent.email}` : ''}</p>
+                                <p className="modal-sub">
+                                    Enrollment: {selectedStudent?.enrollment_no} {selectedStudent?.email ? `| ${selectedStudent.email}` : ''}
+                                </p>
                             </div>
                             <button className="close-btn" onClick={() => setIsModalOpen(false)}>&times;</button>
                         </div>
-                        
+
                         {modalLoading ? (
                             <div className="modal-loading">Loading student history...</div>
                         ) : (
@@ -322,7 +293,6 @@ const ManageStudentsPage = () => {
                                         <th>Status</th>
                                         <th>Score</th>
                                         <th>Max Marks</th>
-                                        <th>Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -335,40 +305,16 @@ const ManageStudentsPage = () => {
                                                 </span>
                                             </td>
                                             <td>
-                                                {editingAttemptId === history.attempt_id ? (
-                                                    <input 
-                                                        type="number" 
-                                                        value={tempScore} 
-                                                        onChange={(e) => setTempScore(e.target.value)}
-                                                        className="score-input"
-                                                        step="0.1"
-                                                    />
-                                                ) : (
-                                                    history.total_score !== null && history.total_score !== undefined 
-                                                        ? `${safeToFixed(history.total_score, 1)}`
-                                                        : '-'
-                                                )}
+                                                {history.total_score !== null && history.total_score !== undefined
+                                                    ? `${safeToFixed(history.total_score, 1)}`
+                                                    : '-'}
                                             </td>
                                             <td>{history.total_marks || 10}</td>
-                                            <td>
-                                                {history.attempt_status === 'submitted' && (
-                                                    editingAttemptId === history.attempt_id ? (
-                                                        <div className="edit-actions">
-                                                            <button className="btn-save" onClick={() => handleSaveScore(history.attempt_id)}>Save</button>
-                                                            <button className="btn-cancel" onClick={() => setEditingAttemptId(null)}>Cancel</button>
-                                                        </div>
-                                                    ) : (
-                                                        <button className="btn-edit" onClick={() => handleEditClick(history.attempt_id, history.total_score)}>
-                                                            Edit Score
-                                                        </button>
-                                                    )
-                                                )}
-                                            </td>
                                         </tr>
                                     ))}
                                     {studentHistory.length === 0 && (
                                         <tr>
-                                            <td colSpan="5" className="empty-state">No quiz attempts recorded.</td>
+                                            <td colSpan="4" className="empty-state">No quiz attempts recorded.</td>
                                         </tr>
                                     )}
                                 </tbody>

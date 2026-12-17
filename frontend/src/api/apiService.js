@@ -1,8 +1,8 @@
 import axios from 'axios';
 
-// const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000/';
+const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000/';
 
-const API_BASE_URL = process.env.REACT_APP_API_URL || 'https://quiz-backend-ce4h.onrender.com';
+// const API_BASE_URL = process.env.REACT_APP_API_URL || 'https://quiz-backend-ce4h.onrender.com';
 
 
 const DEVICE_ID_STORAGE_KEY = 'single_device_id';
@@ -108,11 +108,10 @@ export const fetchCourseRoster = (courseId, divisionId) => {
     return api.get("/prof/course-roster", { params });
 };
 
-export const fetchStudentHistory = (studentId, courseId) => 
-    api.get(`/prof/students/${studentId}/history?course_id=${courseId}`);
-
-export const overrideStudentGrade = (attemptId, newScore) => 
-    api.put(`/prof/attempts/${attemptId}/override`, { new_score: newScore });
+export const fetchStudentHistory = (studentId, courseId) =>
+    api.get("/prof/student-history", {
+        params: { student_id: studentId, course_id: courseId }
+    });
 
 // --- Dropdown API Calls ---
 
