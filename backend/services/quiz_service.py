@@ -12,6 +12,10 @@ from . import semantic_service
 
 
 def submit_student_quiz(token, student_id, answers, attempt_id=None):
+    """
+    Calculates score, updates/creates the attempt in quiz_attempt & student_quiz_attempt,
+    and records per-question selections in attempt_response for result review and analytics.
+    """
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
     try:
@@ -22,6 +26,7 @@ def submit_student_quiz(token, student_id, answers, attempt_id=None):
 
         quiz_id = quiz['id']
         score = 0
+        response_data = []
 
         if isinstance(answers, dict):
             for q_id, selected_opt in answers.items():
@@ -31,18 +36,31 @@ def submit_student_quiz(token, student_id, answers, attempt_id=None):
                     continue
 
                 cursor.execute(
-                    "SELECT id, option_text, is_correct, marks FROM question_bank qb LEFT JOIN answer_map am ON qb.id = am.question_id WHERE qb.id = %s",
+                    """
+                    SELECT am.id AS option_id, am.option_text, am.is_correct, qb.marks
+                    FROM question_bank qb
+                    LEFT JOIN answer_map am ON qb.id = am.question_id
+                    WHERE qb.id = %s
+                    """,
                     (qid_int,)
                 )
-                rows = cursor.fetchall()
+                rows = cursor.fetchall() or []
+                matched_opt_id = None
+                marks_awarded = 0
+
                 for r in rows:
                     is_match = (
-                        str(r.get('id')) == str(selected_opt)
+                        str(r.get('option_id')) == str(selected_opt)
                         or str(r.get('option_text')) == str(selected_opt)
                     )
-                    if is_match and r.get('is_correct') == 1:
-                        score += int(r.get('marks') or 1)
+                    if is_match:
+                        matched_opt_id = r.get('option_id')
+                        if r.get('is_correct') in (1, '1', True, b'\x01'):
+                            marks_awarded = int(r.get('marks') or 1)
+                            score += marks_awarded
                         break
+
+                response_data.append((qid_int, matched_opt_id, marks_awarded))
 
         if not attempt_id:
             cursor.execute(
@@ -70,10 +88,15 @@ def submit_student_quiz(token, student_id, answers, attempt_id=None):
                 """,
                 (score, student_id, quiz_id, attempt_id)
             )
+            if response_data:
+                cursor.execute("DELETE FROM attempt_response WHERE attempt_id = %s", (attempt_id,))
         else:
             cursor.execute(
                 """
-                INSERT INTO quiz_attempt (start_time, submit_time, total_score, is_published, attempt_status, is_submitted, student_id, quiz_id)
+                INSERT INTO quiz_attempt (
+                    start_time, submit_time, total_score, is_published,
+                    attempt_status, is_submitted, student_id, quiz_id
+                )
                 VALUES (NOW(), NOW(), %s, 0, 'Submitted', 1, %s, %s)
                 """,
                 (score, student_id, quiz_id)
@@ -82,6 +105,15 @@ def submit_student_quiz(token, student_id, answers, attempt_id=None):
             cursor.execute(
                 "INSERT INTO student_quiz_attempt (student_id, quiz_id, attempt_id) VALUES (%s, %s, %s)",
                 (student_id, quiz_id, attempt_id)
+            )
+
+        for q_id, real_opt_id, marks in response_data:
+            cursor.execute(
+                """
+                INSERT INTO attempt_response (attempt_id, question_id, selected_option_id, marks_awarded)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (attempt_id, q_id, real_opt_id, marks)
             )
 
         conn.commit()
@@ -698,6 +730,7 @@ def delete_quiz(quiz_id):
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
+        cursor.execute("DELETE FROM quiz_semester_course_division WHERE quiz_id = %s", (quiz_id,))
         cursor.execute("DELETE FROM quiz_questions_generated WHERE quiz_id = %s", (quiz_id,))
         cursor.execute("DELETE FROM quizzes WHERE id = %s", (quiz_id,))
         conn.commit()
@@ -765,12 +798,10 @@ def get_question_by_id(question_id):
         conn.close()
 
 
-
 # -------------------------------------------------------------------------
 # 13. DIVISION PUBLISHING, ANALYTICS & ROSTER MANAGEMENT (AUDIT-SAFE)
 # -------------------------------------------------------------------------
 def get_divisions_for_publish(teacher_id, course_id):
-    """Fetches divisions assigned to this professor for a specific course."""
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
     try:
@@ -788,7 +819,7 @@ def get_divisions_for_publish(teacher_id, course_id):
         cursor.execute(sql, (teacher_id, course_id))
         return cursor.fetchall() or []
     except Exception as e:
-        print(f"Error fetching divisions for publish: {e}")
+        print(f"Error fetching divisions: {e}")
         return []
     finally:
         cursor.close()
@@ -796,8 +827,13 @@ def get_divisions_for_publish(teacher_id, course_id):
 
 
 def check_division_schedule_conflict(division_ids, start_time, end_time, current_quiz_id=None):
+    if isinstance(start_time, str):
+        start_time = start_time.replace('T', ' ').strip() or None
+    if isinstance(end_time, str):
+        end_time = end_time.replace('T', ' ').strip() or None
     if not start_time or not end_time or not division_ids:
         return False, None
+
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
     try:
@@ -831,6 +867,11 @@ def check_division_schedule_conflict(division_ids, start_time, end_time, current
 
 
 def publish_quiz_to_divisions(quiz_id, time_limit, division_ids, quiz_title, start_time=None, end_time=None):
+    if isinstance(start_time, str):
+        start_time = start_time.replace('T', ' ').strip() or None
+    if isinstance(end_time, str):
+        end_time = end_time.replace('T', ' ').strip() or None
+
     if start_time and end_time:
         has_conflict, conflict_div = check_division_schedule_conflict(
             division_ids, start_time, end_time, current_quiz_id=quiz_id
@@ -877,8 +918,34 @@ def publish_quiz_to_divisions(quiz_id, time_limit, division_ids, quiz_title, sta
         return True, "Quiz published successfully."
     except Exception as e:
         conn.rollback()
-        print(f"Error publishing quiz: {e}")
+        print(f"Error publishing quiz: {type(e).__name__}: {e}")
         return False, str(e)
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def get_professor_results_table(quiz_id):
+    conn = get_db_connection()
+    cursor = conn.cursor(pymysql.cursors.DictCursor)
+    try:
+        sql = """
+            SELECT 
+                q.id AS quiz_id,
+                q.quiz_title,
+                s.f_name, s.l_name, s.enrollment_no, s.email,
+                qa.attempt_id, qa.total_score, qa.start_time, qa.submit_time, qa.is_published, 
+                REPLACE(q.semester, 'Semester ', '') AS sem_no,
+                q.course AS course_name
+            FROM student_quiz_attempt sqa
+            JOIN quiz_attempt qa ON sqa.attempt_id = qa.attempt_id
+            JOIN student s ON sqa.student_id = s.id
+            JOIN quizzes q ON sqa.quiz_id = q.id
+            WHERE sqa.quiz_id = %s
+            ORDER BY qa.total_score DESC
+        """
+        cursor.execute(sql, (quiz_id,))
+        return cursor.fetchall() or []
     finally:
         cursor.close()
         conn.close()
@@ -969,15 +1036,59 @@ def get_dashboard_analytics(teacher_id, course_id=None, division_id=None, quiz_i
         else:
             quiz_id = None
 
+        # --- Compute Overall Unfiltered Totals for Dashboard KPI Cards ---
+        cursor.execute("SELECT COUNT(*) AS total FROM quizzes WHERE teacher_id = %s", (teacher_id,))
+        overall_quizzes = (cursor.fetchone() or {}).get('total') or 0
+
+        cursor.execute("""
+            SELECT COUNT(DISTINCT q_id) AS total FROM (
+                SELECT qe.question_id AS q_id
+                FROM question_employee qe
+                WHERE qe.employee_id = %s
+                UNION
+                SELECT qc.question_id AS q_id
+                FROM question_course qc
+                JOIN teacher_course_division tcd ON qc.course_id = tcd.course_id
+                WHERE tcd.teacher_id = %s
+                  AND tcd.is_active = 1
+            ) AS prof_questions
+        """, (teacher_id, teacher_id))
+        overall_questions = (cursor.fetchone() or {}).get('total') or 0
+
+        cursor.execute("""
+            SELECT COUNT(DISTINCT sqa.attempt_id) AS total
+            FROM student_quiz_attempt sqa
+            JOIN quiz_attempt qa ON sqa.attempt_id = qa.attempt_id
+            JOIN quizzes q ON sqa.quiz_id = q.id
+            JOIN quiz_semester_course_division qscd ON q.id = qscd.quiz_id
+            JOIN student_academic_info sai
+              ON sqa.student_id = sai.student_id
+             AND sai.semester_id = qscd.semester_id
+             AND sai.division_id = qscd.division_id
+            WHERE q.teacher_id = %s
+              AND sai.is_active = 1
+              AND LOWER(qa.attempt_status) IN ('submitted', 'completed')
+              AND qa.submit_time IS NOT NULL
+        """, (teacher_id,))
+        overall_attempts = (cursor.fetchone() or {}).get('total') or 0
+
+        default_distribution = [
+            {"bracket": "90% - 100%", "label": "Excellent (9.0 - 10.0)", "count": 0, "color": "#10b981"},
+            {"bracket": "75% - 89%", "label": "Good (7.5 - 8.9)", "count": 0, "color": "#3b82f6"},
+            {"bracket": "50% - 74%", "label": "Average (5.0 - 7.4)", "count": 0, "color": "#f59e0b"},
+            {"bracket": "< 50%", "label": "Needs Support (< 5.0)", "count": 0, "color": "#ef4444"}
+        ]
+
         if not course_id or not division_id:
             return {
                 "available_courses": available_courses,
                 "selected_course_id": course_id,
                 "selected_division_id": division_id,
                 "selected_quiz_id": quiz_id,
-                "total_quizzes": 0,
-                "turnout_display": "0 / 0 (0%)",
-                "total_attempts": 0,
+                "total_quizzes": overall_quizzes,
+                "total_questions": overall_questions,
+                "turnout_display": f"{overall_attempts} / {overall_quizzes} ({(overall_attempts / overall_quizzes * 100) if overall_quizzes > 0 else 0:.0f}%)",
+                "total_attempts": overall_attempts,
                 "unique_students": 0,
                 "enrolled_students": 0,
                 "average_score": 0.0,
@@ -986,12 +1097,7 @@ def get_dashboard_analytics(teacher_id, course_id=None, division_id=None, quiz_i
                 "avg_duration_formatted": "0m 0s",
                 "time_limit_minutes": 20,
                 "at_risk_count": 0,
-                "grade_distribution": [
-                    {"bracket": "90% - 100%", "label": "Excellent (9.0 - 10.0)", "count": 0, "color": "#10b981"},
-                    {"bracket": "75% - 89%", "label": "Good (7.5 - 8.9)", "count": 0, "color": "#3b82f6"},
-                    {"bracket": "50% - 74%", "label": "Average (5.0 - 7.4)", "count": 0, "color": "#f59e0b"},
-                    {"bracket": "< 50%", "label": "Needs Support (< 5.0)", "count": 0, "color": "#ef4444"}
-                ],
+                "grade_distribution": default_distribution,
                 "distribution_total": 0,
                 "toughest_question": None,
                 "easiest_question": None,
@@ -1019,7 +1125,8 @@ def get_dashboard_analytics(teacher_id, course_id=None, division_id=None, quiz_i
                 "selected_course_id": course_id,
                 "selected_division_id": division_id,
                 "selected_quiz_id": quiz_id,
-                "total_quizzes": 0,
+                "total_quizzes": overall_quizzes,
+                "total_questions": overall_questions,
                 "turnout_display": "0 / 0 (0%)",
                 "total_attempts": 0,
                 "unique_students": 0,
@@ -1030,7 +1137,7 @@ def get_dashboard_analytics(teacher_id, course_id=None, division_id=None, quiz_i
                 "avg_duration_formatted": "0m 0s",
                 "time_limit_minutes": 20,
                 "at_risk_count": 0,
-                "grade_distribution": [],
+                "grade_distribution": default_distribution,
                 "distribution_total": 0,
                 "toughest_question": None,
                 "easiest_question": None,
@@ -1052,13 +1159,15 @@ def get_dashboard_analytics(teacher_id, course_id=None, division_id=None, quiz_i
         row = cursor.fetchone()
         enrolled_students = row['enrolled'] if row and row['enrolled'] else 0
 
-        # 3. Main Stats Query scoped strictly to active semester, division, and course
+        # 3. Main Stats Query scoped strictly to active cohort and submitted attempts
         where_clauses = [
             "q.teacher_id = %s",
             "qscd.course_id = %s",
             "qscd.division_id = %s",
             "qscd.semester_id = %s",
-            "sai.is_active = 1"
+            "sai.is_active = 1",
+            "LOWER(qa.attempt_status) IN ('submitted', 'completed')",
+            "qa.submit_time IS NOT NULL"
         ]
         params = [teacher_id, course_id, division_id, active_semester_id]
 
@@ -1165,6 +1274,7 @@ def get_dashboard_analytics(teacher_id, course_id=None, division_id=None, quiz_i
             FROM attempt_response ar
             JOIN question_bank qb ON ar.question_id = qb.id
             JOIN student_quiz_attempt sqa ON ar.attempt_id = sqa.attempt_id
+            JOIN quiz_attempt qa ON sqa.attempt_id = qa.attempt_id
             JOIN quizzes q ON sqa.quiz_id = q.id
             JOIN quiz_semester_course_division qscd ON q.id = qscd.quiz_id
             JOIN student_academic_info sai
@@ -1216,7 +1326,11 @@ def get_dashboard_analytics(teacher_id, course_id=None, division_id=None, quiz_i
              AND sai.semester_id = qscd.semester_id
              AND sai.division_id = qscd.division_id
              AND sai.is_active = 1
-            LEFT JOIN quiz_attempt qa ON sqa.attempt_id = qa.attempt_id AND sai.student_id IS NOT NULL
+            LEFT JOIN quiz_attempt qa
+              ON sqa.attempt_id = qa.attempt_id
+             AND sai.student_id IS NOT NULL
+             AND LOWER(qa.attempt_status) IN ('submitted', 'completed')
+             AND qa.submit_time IS NOT NULL
             WHERE q.teacher_id = %s
               AND qscd.course_id = %s
               AND qscd.division_id = %s
@@ -1263,7 +1377,10 @@ def get_dashboard_analytics(teacher_id, course_id=None, division_id=None, quiz_i
                 JOIN student s ON struggling.student_id = s.id
                 LEFT JOIN user_account ua ON s.id = ua.user_id
                 JOIN student_quiz_attempt sqa ON s.id = sqa.student_id
-                JOIN quiz_attempt qa ON sqa.attempt_id = qa.attempt_id
+                JOIN quiz_attempt qa
+                  ON sqa.attempt_id = qa.attempt_id
+                 AND LOWER(qa.attempt_status) IN ('submitted', 'completed')
+                 AND qa.submit_time IS NOT NULL
                 JOIN quizzes q ON sqa.quiz_id = q.id AND q.teacher_id = %s AND q.course_id = %s
                 JOIN quiz_semester_course_division qscd
                   ON q.id = qscd.quiz_id
@@ -1387,6 +1504,7 @@ def get_dashboard_analytics(teacher_id, course_id=None, division_id=None, quiz_i
             "selected_division_id": division_id,
             "selected_quiz_id": quiz_id,
             "total_quizzes": total_quizzes,
+            "total_questions": overall_questions,
             "turnout_display": turnout_display,
             "total_attempts": total_attempts,
             "unique_students": unique_students,
@@ -1418,7 +1536,9 @@ def get_all_student_marks_for_export(teacher_id, course_id=None, division_id=Non
             "q.teacher_id = %s",
             "tcd.is_active = 1",
             "sc.is_active = 1",
-            "sai.is_active = 1"
+            "sai.is_active = 1",
+            "LOWER(qa.attempt_status) IN ('submitted', 'completed')",
+            "qa.submit_time IS NOT NULL"
         ]
         params = [teacher_id]
 
@@ -1487,6 +1607,107 @@ def get_all_student_marks_for_export(teacher_id, course_id=None, division_id=Non
         conn.close()
 
 
+def get_quiz_for_student(token):
+    conn = get_db_connection()
+    cursor = conn.cursor(pymysql.cursors.DictCursor)
+    try:
+        cursor.execute("""
+            SELECT quiz_title, start_time, end_time
+            FROM quizzes
+            WHERE quiz_token = %s
+        """, (token,))
+        quiz_meta = cursor.fetchone()
+
+        if not quiz_meta:
+            return {'error': 'Quiz not found.'}
+
+        now = datetime.now()
+        if quiz_meta['start_time'] and now < quiz_meta['start_time']:
+            return {'error': f"Quiz is scheduled to start at {quiz_meta['start_time']}."}
+        if quiz_meta['end_time'] and now > quiz_meta['end_time']:
+            return {'error': "This quiz schedule has expired."}
+
+        cursor.execute("""
+            SELECT q.quiz_title, qb.id as question_id, qb.question_txt,
+                   am.id as option_id, am.option_text
+            FROM quizzes q
+            JOIN quiz_questions_generated qqg ON q.id = qqg.quiz_id
+            JOIN question_bank qb ON qqg.question_id = qb.id
+            JOIN answer_map am ON qb.id = am.question_id
+            WHERE q.quiz_token = %s
+        """, (token,))
+        quiz_info = cursor.fetchall() or []
+
+        if not quiz_info:
+            return {'error': 'No questions found for this quiz.'}
+
+        quiz_data = {
+            "title": quiz_info[0]['quiz_title'],
+            "questions": {}
+        }
+        for row in quiz_info:
+            q_id = row['question_id']
+            if q_id not in quiz_data['questions']:
+                quiz_data['questions'][q_id] = {
+                    "id": q_id,
+                    "text": row['question_txt'],
+                    "options": []
+                }
+            quiz_data['questions'][q_id]['options'].append({
+                "id": row['option_id'],
+                "text": row['option_text']
+            })
+
+        quiz_data['questions'] = list(quiz_data['questions'].values())
+        return quiz_data
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def delete_quiz_attempt(attempt_id):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("DELETE FROM attempt_response WHERE attempt_id = %s", (attempt_id,))
+        cursor.execute("DELETE FROM student_quiz_attempt WHERE attempt_id = %s", (attempt_id,))
+        cursor.execute("DELETE FROM quiz_attempt WHERE attempt_id = %s", (attempt_id,))
+        conn.commit()
+        return True
+    except Exception as e:
+        conn.rollback()
+        print(f"Error deleting attempt: {e}")
+        return False
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def get_pending_students(quiz_id):
+    conn = get_db_connection()
+    cursor = conn.cursor(pymysql.cursors.DictCursor)
+    try:
+        sql = """
+            SELECT s.f_name, s.l_name, s.enrollment_no, s.email
+            FROM student s
+            JOIN student_academic_info sai ON s.id = sai.student_id
+            JOIN quizzes q ON q.id = %s
+            JOIN quiz_semester_course_division qscd
+              ON q.id = qscd.quiz_id
+             AND sai.semester_id = qscd.semester_id
+             AND sai.division_id = qscd.division_id
+            LEFT JOIN student_quiz_attempt sqa ON s.id = sqa.student_id AND sqa.quiz_id = q.id
+            WHERE sai.is_active = 1
+              AND sqa.attempt_id IS NULL
+            ORDER BY s.enrollment_no ASC
+        """
+        cursor.execute(sql, (quiz_id,))
+        return cursor.fetchall() or []
+    finally:
+        cursor.close()
+        conn.close()
+
+
 def get_professor_course_roster(teacher_id, course_id, division_id=None):
     """Fetches only active students enrolled in the teacher's active semester & division for this course."""
     conn = get_db_connection()
@@ -1523,7 +1744,10 @@ def get_professor_course_roster(teacher_id, course_id, division_id=None):
             LEFT JOIN (
                 SELECT sqa.student_id, qscd.course_id, qscd.division_id, qscd.semester_id, q.teacher_id, qa.attempt_id, qa.total_score
                 FROM student_quiz_attempt sqa
-                JOIN quiz_attempt qa ON sqa.attempt_id = qa.attempt_id AND qa.attempt_status IN ('submitted', 'Completed')
+                JOIN quiz_attempt qa
+                  ON sqa.attempt_id = qa.attempt_id
+                 AND LOWER(qa.attempt_status) IN ('submitted', 'completed')
+                 AND qa.submit_time IS NOT NULL
                 JOIN quizzes q ON sqa.quiz_id = q.id
                 JOIN quiz_semester_course_division qscd ON q.id = qscd.quiz_id
             ) qa
@@ -1577,11 +1801,28 @@ def get_professor_course_roster(teacher_id, course_id, division_id=None):
         conn.close()
 
 
-def get_student_course_history(student_id, course_id):
+def get_student_course_history(student_id, *args, **kwargs):
+    """
+    Supports both signatures:
+      - get_student_course_history(student_id, course_id)
+      - get_student_course_history(student_id, teacher_id, course_id)
+    """
+    teacher_id = kwargs.get('teacher_id')
+    course_id = kwargs.get('course_id')
+    if len(args) == 1 and course_id is None:
+        course_id = args[0]
+    elif len(args) >= 2:
+        teacher_id = args[0] if teacher_id is None else teacher_id
+        course_id = args[1] if course_id is None else course_id
+
+    if course_id is None:
+        return []
+
     conn = get_db_connection()
     cursor = conn.cursor(pymysql.cursors.DictCursor)
     try:
-        sql = """
+        teacher_filter = "AND gq.teacher_id = %s" if teacher_id is not None else ""
+        sql = f"""
             SELECT 
                 qa.attempt_id,
                 gq.quiz_title,
@@ -1593,16 +1834,205 @@ def get_student_course_history(student_id, course_id):
             JOIN quiz_attempt qa ON sqa.attempt_id = qa.attempt_id
             JOIN quizzes gq ON sqa.quiz_id = gq.id
             JOIN quiz_semester_course_division qscd ON gq.id = qscd.quiz_id
-            JOIN semester_course sc ON qscd.course_id = sc.course_id AND qscd.semester_id = sc.semester_id AND sc.is_active = 1
+            JOIN semester_course sc
+              ON qscd.course_id = sc.course_id
+             AND qscd.semester_id = sc.semester_id
+             AND sc.is_active = 1
             WHERE sqa.student_id = %s
               AND qscd.course_id = %s
+              {teacher_filter}
             ORDER BY qa.submit_time DESC
         """
-        cursor.execute(sql, (student_id, course_id))
+        params = (student_id, course_id, teacher_id) if teacher_id is not None else (student_id, course_id)
+        cursor.execute(sql, params)
         return cursor.fetchall() or []
     except Exception as e:
         print(f"Error fetching student history: {e}")
         return []
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def get_student_attempt_details(attempt_id):
+    """Fetches detailed summary, per-question option breakdown, and topic/unit weak-area insights."""
+    conn = get_db_connection()
+    cursor = conn.cursor(pymysql.cursors.DictCursor)
+    try:
+        sql_meta = """
+            SELECT 
+                qa.attempt_id,
+                qa.start_time,
+                qa.submit_time,
+                qa.total_score,
+                qa.attempt_status,
+                qa.is_published,
+                qa.is_submitted,
+                sqa.student_id,
+                sqa.quiz_id,
+                q.quiz_title,
+                q.course,
+                q.course_id,
+                q.total_questions,
+                COALESCE(q.total_questions, 10) AS total_marks,
+                COALESCE(s.enrollment_no, CAST(sqa.student_id AS CHAR)) AS enrollment_no,
+                COALESCE(TRIM(CONCAT(COALESCE(s.f_name, ''), ' ', COALESCE(s.l_name, ''))), ua.user_name) AS student_name
+            FROM quiz_attempt qa
+            JOIN student_quiz_attempt sqa ON qa.attempt_id = sqa.attempt_id
+            JOIN quizzes q ON sqa.quiz_id = q.id
+            LEFT JOIN student s ON sqa.student_id = s.id
+            LEFT JOIN user_account ua ON sqa.student_id = ua.user_id
+            WHERE qa.attempt_id = %s
+            LIMIT 1
+        """
+        cursor.execute(sql_meta, (attempt_id,))
+        meta = cursor.fetchone()
+
+        if not meta:
+            return None
+
+        course_id = meta.get('course_id')
+        if meta.get('start_time'):
+            meta['start_time'] = meta['start_time'].isoformat()
+        if meta.get('submit_time'):
+            meta['submit_time'] = meta['submit_time'].isoformat()
+        meta['total_score'] = float(meta['total_score']) if meta.get('total_score') is not None else 0.0
+
+        unit_lookup = {}
+        if course_id is not None:
+            try:
+                cursor.execute("""
+                    SELECT unit_number, unit_title, unit_topics
+                    FROM course_syllabus_units
+                    WHERE course_id = %s
+                """, (course_id,))
+                for u_row in (cursor.fetchall() or []):
+                    unit_lookup[str(u_row['unit_number'])] = {
+                        "unit_title": u_row.get('unit_title'),
+                        "unit_topics": u_row.get('unit_topics')
+                    }
+            except Exception:
+                unit_lookup = {}
+
+        sql_questions = """
+            SELECT 
+                ar.question_id,
+                ar.selected_option_id,
+                ar.marks_awarded,
+                qb.question_txt,
+                qb.question_type,
+                qb.unit,
+                COALESCE(qb.marks, 1) AS marks,
+                am.id AS option_id,
+                am.option_text,
+                am.is_correct
+            FROM attempt_response ar
+            JOIN question_bank qb ON ar.question_id = qb.id
+            LEFT JOIN answer_map am ON qb.id = am.question_id
+            WHERE ar.attempt_id = %s
+            ORDER BY ar.question_id ASC, am.id ASC
+        """
+        cursor.execute(sql_questions, (attempt_id,))
+        rows = cursor.fetchall() or []
+
+        questions_map = {}
+        for r in rows:
+            qid = r['question_id']
+            if qid not in questions_map:
+                unit_key = str(r['unit']) if r.get('unit') is not None else "General"
+                unit_meta = unit_lookup.get(unit_key, {})
+                questions_map[qid] = {
+                    "question_id": qid,
+                    "question_txt": r['question_txt'],
+                    "question_type": r.get('question_type'),
+                    "unit": r['unit'],
+                    "unit_title": unit_meta.get('unit_title') or f"Unit {unit_key}",
+                    "unit_topics": unit_meta.get('unit_topics') or "",
+                    "marks": int(r['marks'] or 1),
+                    "marks_awarded": float(r['marks_awarded']) if r.get('marks_awarded') is not None else 0.0,
+                    "selected_option_id": r['selected_option_id'],
+                    "options": []
+                }
+
+            if r.get('option_id') is not None:
+                is_selected = (r['selected_option_id'] is not None and str(r['option_id']) == str(r['selected_option_id']))
+                is_correct = r.get('is_correct') in (1, '1', True, b'\x01')
+
+                if is_selected and is_correct:
+                    status = "correct"
+                elif is_selected and not is_correct:
+                    status = "wrong"
+                elif not is_selected and is_correct:
+                    status = "missed"
+                else:
+                    status = "neutral"
+
+                questions_map[qid]["options"].append({
+                    "id": r['option_id'],
+                    "text": r['option_text'],
+                    "is_correct": bool(is_correct),
+                    "status": status
+                })
+
+        questions_list = list(questions_map.values())
+        weak_area_buckets = {}
+
+        for q in questions_list:
+            unit_key = str(q['unit']) if q.get('unit') is not None else "General"
+            unit_meta = unit_lookup.get(unit_key, {})
+            topic_label = (
+                f"Unit {unit_key} - {unit_meta['unit_title']}"
+                if unit_meta.get('unit_title')
+                else f"Unit {unit_key}"
+            )
+            max_marks = float(q.get('marks') or 0)
+            earned_marks = float(q.get('marks_awarded') or 0)
+
+            if topic_label not in weak_area_buckets:
+                weak_area_buckets[topic_label] = {
+                    "topic": topic_label,
+                    "unit": q.get('unit'),
+                    "topics_covered": unit_meta.get('unit_topics') or "",
+                    "earned_marks": 0.0,
+                    "total_marks": 0.0,
+                    "questions_count": 0,
+                    "weak_questions_count": 0
+                }
+
+            bucket = weak_area_buckets[topic_label]
+            bucket["earned_marks"] += earned_marks
+            bucket["total_marks"] += max_marks
+            bucket["questions_count"] += 1
+            if earned_marks < max_marks:
+                bucket["weak_questions_count"] += 1
+
+        weak_areas = []
+        for bucket in weak_area_buckets.values():
+            total_m = bucket["total_marks"]
+            earned_m = bucket["earned_marks"]
+            accuracy = round((earned_m / total_m) * 100, 1) if total_m > 0 else 0.0
+            if accuracy < 70.0 or bucket["weak_questions_count"] > 0:
+                weak_areas.append({
+                    "topic": bucket["topic"],
+                    "unit": bucket["unit"],
+                    "topics_covered": bucket["topics_covered"],
+                    "earned_marks": round(earned_m, 2),
+                    "total_marks": round(total_m, 2),
+                    "accuracy": accuracy,
+                    "questions_count": bucket["questions_count"],
+                    "weak_questions_count": bucket["weak_questions_count"]
+                })
+
+        weak_areas.sort(key=lambda x: x["accuracy"])
+
+        return {
+            "meta": meta,
+            "questions": questions_list,
+            "weak_areas": weak_areas
+        }
+    except Exception as e:
+        print(f"Error fetching student attempt details: {e}")
+        return None
     finally:
         cursor.close()
         conn.close()
@@ -1621,3 +2051,7 @@ def update_attempt_grade(attempt_id, new_score):
     finally:
         cursor.close()
         conn.close()
+
+
+# Backward-compatible alias for any routes calling update_manual_grade
+update_manual_grade = update_attempt_grade
