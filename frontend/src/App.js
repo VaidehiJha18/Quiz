@@ -38,6 +38,7 @@ import AdminManageUsersPage from './pages/AdminManageUsersPage';
 import AdminSystemSetupPage from './pages/AdminSystemSetupPage';
 import PlanConfigureSelector from './components/pricing/PlanConfigureSelector';
 import QuestaraPricingDashboard from './components/pricing/QuestaraPricingDashboard';
+import VigiliyonPricingDashboard from './components/pricing/VigiliyonPricingDashboard';
 
 function App() {
   return (
@@ -81,6 +82,7 @@ function App() {
             </AdminRoute>
           }
         />
+        
         <Route
           path="/admin/users"
           element={
@@ -103,8 +105,10 @@ function App() {
             <AdminRoute>
               <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: '#f4f6f9' }}>
                 <AdminSidebar />
-                <div style={{ flex: 1, overflowY: 'auto' }}>
-                  <PlanConfigureSelector />
+                <div style={{ flex: 1, minWidth: 0, overflowY: 'auto' }}>
+                  <PlanConfigureSelector
+                    renderVigiliyonConfigurator={() => <VigiliyonPricingDashboard />}
+                  />
                 </div>
               </div>
             </AdminRoute>

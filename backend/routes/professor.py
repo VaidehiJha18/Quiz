@@ -137,6 +137,7 @@ def fetch_courses_list_view():
             JOIN department_semester ds ON sc.semester_id = ds.semester_id
             JOIN teacher_course_division tcd ON c.id = tcd.course_id
             WHERE ds.dept_id = %s AND sc.semester_id = %s AND tcd.teacher_id = %s
+              AND sc.is_active = 1 AND tcd.is_active = 1
             ORDER BY c.course_name ASC
         """
         cursor.execute(sql, (int(dept_id_raw), int(semester_id_raw), teacher_id))
@@ -527,6 +528,7 @@ def get_quiz_pending_students_endpoint(quiz_id):
             LEFT JOIN user_account ua
                 ON sai.student_id = ua.user_id OR s.user_id = ua.user_id
             WHERE qscd.quiz_id = %s
+              AND sai.is_active = 1
               AND sai.student_id NOT IN (
                   SELECT COALESCE(sqa.student_id, qa.student_id)
                   FROM quiz_attempt qa
@@ -909,7 +911,7 @@ def get_assigned_mappings():
             FROM teacher_course_division tcd
             JOIN course c ON tcd.course_id = c.id
             JOIN semester_course sc ON c.id = sc.course_id
-            WHERE tcd.teacher_id = %s
+            WHERE tcd.teacher_id = %s AND tcd.is_active = 1 AND sc.is_active = 1
         """, (teacher_id,))
         assigned_courses = cursor.fetchall()
 

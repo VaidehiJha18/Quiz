@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import QuestaraPricingDashboard from './QuestaraPricingDashboard';
+import VigiliyonPricingDashboard from './VigiliyonPricingDashboard';
 import './PlanConfigureSelector.css';
 
 const PRODUCTS = [
@@ -78,14 +79,7 @@ export default function PlanConfigureSelector({ onSelectProduct, renderVigiliyon
         {typeof renderVigiliyonConfigurator === 'function' ? (
           renderVigiliyonConfigurator()
         ) : (
-          <div className="ps-placeholder-box">
-            <h2>Vigiliyon Plan &amp; Resource Configurator</h2>
-            <p>
-              Connect your Vigiliyon configurator component via the{' '}
-              <code>renderVigiliyonConfigurator</code> prop or handle{' '}
-              <code>onSelectProduct(&quot;vigiliyon&quot;)</code> in your router.
-            </p>
-          </div>
+          <VigiliyonPricingDashboard />
         )}
       </div>
     );
