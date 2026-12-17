@@ -34,7 +34,7 @@ def student_dashboard():
         info_sql = """
             SELECT semester_id, division_id
             FROM student_academic_info
-            WHERE student_id = %s
+            WHERE student_id = %s AND is_active = 1
         """
         cursor.execute(info_sql, (student_id,))
         student_info = cursor.fetchone()
@@ -383,6 +383,7 @@ def get_student_history():
                 AND qscd.division_id = sai.division_id
             LEFT JOIN user_account ua ON q.teacher_id = ua.user_id
             WHERE sai.student_id = %s
+              AND sai.is_active = 1
               AND LOWER(q.quiz_status) = 'published'
               AND q.end_time < NOW()
               AND q.id NOT IN (
