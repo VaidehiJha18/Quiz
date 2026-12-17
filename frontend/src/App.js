@@ -32,9 +32,12 @@ import GenerateCustomPaperPage from './pages/GenerateCustomPaperPage';
 import PaperPreviewPage from './pages/PaperPreviewPage';
 
 // Admin Pages
+import AdminSidebar from './components/layout/AdminSidebar';
 import AdminDashboardHub from './pages/AdminDashboardHub';
 import AdminManageUsersPage from './pages/AdminManageUsersPage';
 import AdminSystemSetupPage from './pages/AdminSystemSetupPage';
+import PlanConfigureSelector from './components/pricing/PlanConfigureSelector';
+import QuestaraPricingDashboard from './components/pricing/QuestaraPricingDashboard';
 
 function App() {
   return (
@@ -94,6 +97,20 @@ function App() {
             </AdminRoute>
           }
         />
+        <Route
+          path="/admin/plan-configuration"
+          element={
+            <AdminRoute>
+              <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: '#f4f6f9' }}>
+                <AdminSidebar />
+                <div style={{ flex: 1, overflowY: 'auto' }}>
+                  <PlanConfigureSelector />
+                </div>
+              </div>
+            </AdminRoute>
+          }
+        />
+        <Route path="/pricing" element={<QuestaraPricingDashboard />} />
 
         {/* Single 404 catch-all at the bottom */}
         <Route path="*" element={<h1>404: Page Not Found</h1>} />

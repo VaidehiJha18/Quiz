@@ -71,6 +71,14 @@ const AdminSidebar = () => {
               System Setup
             </Link>
           </li>
+          <li>
+            <Link
+              to="/admin/plan-configuration"
+              style={getLinkStyle('/admin/plan-configuration')}
+            >
+              Plan/Configuration
+            </Link>
+          </li>
         </ul>
       </div>
 
