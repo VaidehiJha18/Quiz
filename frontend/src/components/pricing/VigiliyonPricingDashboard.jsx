@@ -1,5 +1,4 @@
 import React, { useState } from 'react';
-import AdminSidebar from '../components/layout/AdminSidebar';
 import {
   BASE_PACKAGE_MONTHLY,
   PRESET_PLANS,
@@ -7,7 +6,7 @@ import {
   COHORT_SLIDER_STEPS,
   HOSTING_SLIDER_STEPS,
   BILLING_CADENCES
-} from '../data/vigilyonPlansData';
+} from '../../data/vigilyonPlansData';
 
 const formatINR = (amount) =>
   `₹${Math.round(amount).toLocaleString('en-IN')}`;
@@ -86,7 +85,7 @@ export default function AdminPlansConfiguratorPage() {
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: '#f4f6f9' }}>
-      <AdminSidebar />
+      
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
         {/* Top Bar */}
